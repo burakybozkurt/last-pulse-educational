@@ -52,6 +52,7 @@ import { TireTrackManager } from './systems/tireTracks.js';
 import { CameraRig } from './systems/cameraRig.js';
 import { FpMouseLook } from './systems/fpMouseLook.js';
 import { OcclusionClearer } from './systems/occlusionClear.js';
+import { AdaptiveQuality } from './systems/adaptiveQuality.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
 import { IntroCinematic } from './systems/introCinematic.js';
@@ -177,6 +178,8 @@ class VadiKacisiGame {
 
     this.radar = new MinimapRadar(document.getElementById('minimap'));
     this.occluder = new OcclusionClearer();
+    this._dynResScale = 1;
+    this.adaptiveQuality = new AdaptiveQuality({ onDowngrade: (avgMs) => this._autoDowngradeQuality(avgMs) });
 
     // Pointer aim tracking for bottle throws on foot
     this._raycaster = new THREE.Raycaster();
@@ -1014,7 +1017,14 @@ class VadiKacisiGame {
     }
     document.querySelectorAll('#lp-set-gfx button').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (btn.dataset.gfx) this._applyGraphicsQuality(btn.dataset.gfx, true);
+        if (btn.dataset.gfx) {
+          // Kullanıcı elle seçti: otomatik ayarı sıfırla, seçimine saygı duy ama yine de koru
+          this._dynResScale = 1;
+          this.adaptiveQuality.enabled = true;
+          this.adaptiveQuality.reset();
+          this._applyGraphicsQuality(btn.dataset.gfx, true);
+          this._onGraphicsQualityChanged?.();
+        }
       });
     });
     document.querySelectorAll('#lp-set-cam button').forEach((btn) => {
@@ -1817,7 +1827,12 @@ class VadiKacisiGame {
     this.graphicsQuality = valid;
     if (savePref) this.saveManager.setGraphicsQuality(valid);
     // Cap pixelRatio at 1.5 even on high (with MSAA on, 2x DPR quadruples fill-rate on Retina displays)
-    const pr = valid === 'low' ? 1 : valid === 'high' ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 1.25);
+    const pr =
+      valid === 'low'
+        ? this._dynResScale || 1
+        : valid === 'high'
+          ? Math.min(window.devicePixelRatio, 1.5)
+          : Math.min(window.devicePixelRatio, 1.25);
     this.renderer.setPixelRatio(pr);
     const shadowsOn = valid !== 'low';
     this.renderer.shadowMap.enabled = shadowsOn;
@@ -1846,6 +1861,27 @@ class VadiKacisiGame {
     document.querySelectorAll('#lp-set-gfx button').forEach((b) => {
       b.classList.toggle('is-on', b.dataset.gfx === valid);
     });
+  }
+
+  // AdaptiveQuality geri çağrısı: bir basamak düşürür, düşürülecek basamak kalmadıysa false döner.
+  _autoDowngradeQuality(avgMs) {
+    const fps = Math.round(1000 / avgMs);
+    let label = null;
+    if (this.graphicsQuality === 'high') {
+      this._applyGraphicsQuality('medium', false);
+      label = 'ORTA';
+    } else if (this.graphicsQuality === 'medium') {
+      this._applyGraphicsQuality('low', false);
+      label = 'DÜŞÜK';
+    } else if ((this._dynResScale || 1) > 0.7) {
+      this._dynResScale = this._dynResScale > 0.85 ? 0.8 : 0.67;
+      this._applyGraphicsQuality('low', false);
+      label = `DÜŞÜK · %${Math.round(this._dynResScale * 100)} ÇÖZÜNÜRLÜK`;
+    }
+    if (!label) return false;
+    this._onGraphicsQualityChanged?.();
+    this.showToast(`Akıcılık için grafik kalitesi otomatik ayarlandı: ${label} (${fps} FPS ölçüldü)`, 'sliders');
+    return true;
   }
 
   _ensureIntroCinematic() {
@@ -8387,7 +8423,9 @@ class VadiKacisiGame {
 
   _loop() {
     requestAnimationFrame(this._boundLoop);
-    const dt = Math.min(0.05, this.clock.getDelta());
+    const rawDt = this.clock.getDelta();
+    const dt = Math.min(0.05, rawDt);
+    this.adaptiveQuality.sample(rawDt, this.state === 'playing');
     if (this.state === 'intro' && this.introCinematic) {
       this._pauseRendered = false;
       this.introCinematic.update(dt);
