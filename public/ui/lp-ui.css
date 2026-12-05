@@ -1539,3 +1539,6 @@ body {
 }
 .lp-compass__mark { transition: left 0.08s linear; }
 .lp-compass__mark.is-behind { background: #d64c3b; }
+.lp-compass__ticks.is-live { z-index: 2; }
+.lp-compass__ticks.is-live > span { text-shadow: 0 0 3px var(--lp-paper), 0 0 2px var(--lp-paper); }
+.lp-compass__mark { z-index: 1; width: 4px; opacity: 0.9; }

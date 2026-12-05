@@ -53,6 +53,7 @@ import { CameraRig } from './systems/cameraRig.js';
 import { FpMouseLook } from './systems/fpMouseLook.js';
 import { OcclusionClearer } from './systems/occlusionClear.js';
 import { AdaptiveQuality } from './systems/adaptiveQuality.js';
+import { PostFX } from './systems/postFX.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
 import { IntroCinematic } from './systems/introCinematic.js';
@@ -154,6 +155,8 @@ class VadiKacisiGame {
     this.difficultyId = this.saveManager.state.difficulty || 'normal';
     this.difficultyConfig = getDifficultyConfig(this.difficultyId);
     this.graphicsQuality = this.saveManager.state.graphicsQuality || 'medium';
+    this.postFX = new PostFX(this.renderer, { quality: this.graphicsQuality });
+    this._beatPhase = 0;
     this.selectedModelId = this.saveManager.state.selectedModelId;
     this.selectedUpgrades = { ...this.saveManager.state.selectedUpgrades };
     this.selectedPaintHex = this.saveManager.state.selectedPaintHex;
@@ -690,6 +693,7 @@ class VadiKacisiGame {
       this.introCinematic?.resize(window.innerWidth, window.innerHeight);
       this.baseDiscoveryCinematic.resize(window.innerWidth, window.innerHeight);
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.postFX?.syncSize();
       this._pauseRendered = false;
     });
 
@@ -1857,6 +1861,7 @@ class VadiKacisiGame {
       }
     }
     this.renderer.shadowMap.needsUpdate = true;
+    this.postFX?.setQuality(valid);
     this._pauseRendered = false;
     document.querySelectorAll('#lp-set-gfx button').forEach((b) => {
       b.classList.toggle('is-on', b.dataset.gfx === valid);
@@ -3390,6 +3395,7 @@ class VadiKacisiGame {
     };
 
     this.world = buildWorld(this.scene, buildOpts);
+    this.postFX?.setGrade(levelConfig?.id || 'level_1', true);
     this.bridge = new RiverAndBridge(this.scene, this.world.colliders);
     this.particles = new ParticleSystem(this.scene);
     this.tireTracks = new TireTrackManager(this.scene);
@@ -7607,6 +7613,7 @@ class VadiKacisiGame {
             }
           },
           onCrashImpact: (impactSpd, zone) => {
+            this.postFX.addDamage(THREE.MathUtils.clamp(impactSpd / 30, 0.15, 0.5));
             this.sound.playCarCrash(THREE.MathUtils.clamp(impactSpd / 14, 0.55, 1.25));
             this.cameraRig.shake(0.5, 0.22);
             this._applyImpactPartDamage(impactSpd, zone);
@@ -7888,6 +7895,7 @@ class VadiKacisiGame {
               const distP = Math.hypot(pyro.pos.x - this.player.position.x, pyro.pos.z - this.player.position.z);
               if (distP < 13.8 && !this.player.isDashing) {
                 this.player.takeDamage(12);
+                this.postFX.addDamage(0.7);
                 this.sound.playPlayerDamage();
                 this.spawnComicPopup(this.player.position, '-12 ALEV', '#f97316');
               }
@@ -7987,11 +7995,13 @@ class VadiKacisiGame {
               const allowed = Math.min(wanted, Math.max(0, this._carSiegeBudget ?? 14));
               this._carSiegeBudget = (this._carSiegeBudget ?? 14) - allowed;
               if (allowed <= 0.5) return;
+              this.postFX.addDamage(0.22);
               const broke = this.vehicle.takeDamage(allowed, false);
               this.spawnComicPopup(this.vehicle.position, 'ARAÇ HASAR', '#f28b7c');
               if (broke) this._handleVehicleBreakdown();
             } else {
               // Strictly damages ONLY the player on foot!
+              this.postFX.addDamage(0.65);
               this.player.takeDamage(dmg);
               this.spawnComicPopup(this.player.position, `-${dmg} CAN`, '#f28b7c');
             }
@@ -8431,7 +8441,8 @@ class VadiKacisiGame {
       this.introCinematic.update(dt);
       if (this.state === 'intro' && this.introCinematic) {
         this.introCinematic.renderMirrors(this.renderer);
-        this.renderer.render(this.introCinematic.scene, this.introCinematic.camera);
+        this._updatePostFX(dt);
+        this.postFX.render(this.introCinematic.scene, this.introCinematic.camera);
         return;
       }
     }
@@ -8439,7 +8450,8 @@ class VadiKacisiGame {
       this._pauseRendered = false;
       this.baseDiscoveryCinematic.update(dt);
       if (this.state === 'base_discovery') {
-        this.renderer.render(this.baseDiscoveryCinematic.scene, this.baseDiscoveryCinematic.camera);
+        this._updatePostFX(dt);
+        this.postFX.render(this.baseDiscoveryCinematic.scene, this.baseDiscoveryCinematic.camera);
         return;
       }
     }
@@ -8448,7 +8460,11 @@ class VadiKacisiGame {
     if (this.state === 'paused' || this.state === 'skills') {
       this._step(dt);
       if (!this._pauseRendered) {
-        this.renderer.render(this.scene, this.camera);
+        const pauseScene =
+          this.state === 'skills' && (this.skillsReturnState === 'base' || this.skillsReturnState === 'cabin')
+            ? null
+            : this.scene;
+        if (pauseScene) this.postFX.render(pauseScene, this.camera);
         this._pauseRendered = true;
       }
       return;
@@ -8456,8 +8472,9 @@ class VadiKacisiGame {
     this._pauseRendered = false;
 
     this._step(dt);
+    this._updatePostFX(dt);
     if (this.state === 'cabin' || this.state === 'cabin_ui') {
-      this.renderer.render(this.cabinInterior.scene, this.camera);
+      this.postFX.render(this.cabinInterior.scene, this.camera);
       return;
     }
     if (this.state === 'garage' || this.state === 'base') {
@@ -8466,7 +8483,7 @@ class VadiKacisiGame {
         ((this.state === 'garage' && this.garageCockpitPreview) ||
           (this.state === 'base' && this.baseInVehicle && this.cameraRig.mode === 'fp'));
       this.garageBase.vehicle.updateMirrors(this.renderer, this.garageBase.scene, baseMirrorFps);
-      this.renderer.render(this.garageBase.scene, this.camera);
+      this.postFX.render(this.garageBase.scene, this.camera);
       return;
     }
     const mirrorFps =
@@ -8487,7 +8504,32 @@ class VadiKacisiGame {
       cullOpts.mirrorRearZ = null;
       cullWorldByCamera(this.world, this.camera, cullOpts);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.postFX.render(this.scene, this.camera);
+  }
+
+  // Görüntü efektlerinin canlı girdileri: nabız vuruşu, düşük can, ağır çekim, gece karanlığı
+  _updatePostFX(dt) {
+    const playing = this.state === 'playing';
+    const st = this.state;
+    const gradeId =
+      st === 'base' || st === 'garage' || st === 'cabin' || st === 'cabin_ui' || st === 'base_discovery'
+        ? 'base'
+        : this._demoMode
+          ? 'demo'
+          : this.activeLevelConfig?.id || 'level_1';
+    if (gradeId !== this.postFX.gradeId) this.postFX.setGrade(gradeId);
+    const bpm = this._lastBpm || 72;
+    this._beatPhase = (this._beatPhase + dt * (bpm / 60)) % 1;
+    const env = Math.exp(-this._beatPhase * 7) + 0.6 * Math.exp(-Math.max(0, this._beatPhase - 0.18) * 9) * (this._beatPhase > 0.18 ? 1 : 0);
+    const tension = playing ? this.tension || 0 : 0;
+    const beat = Math.min(1, env * THREE.MathUtils.smoothstep(tension, 0.45, 0.95));
+    this.postFX.update(dt, {
+      lowHealth: playing ? this.lowHealth || 0 : 0,
+      beat,
+      slowMo: playing ? this._slowMoAmount || 0 : 0,
+      darkness: this.timeOfDay?.state?.darkness || 0,
+    });
+    this.beatEnvelope = beat;
   }
 }
 

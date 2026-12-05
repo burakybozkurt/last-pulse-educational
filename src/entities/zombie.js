@@ -306,7 +306,8 @@ export class ZombieManager {
 
     const extraChance = Math.min(0.45, (level - 1) * 0.12);
     const stepZ = Math.max(11, Math.round(18 / densityMult));
-    for (let z = -56; z > goalZ + 44; z -= stepZ) {
+    // İlk ~65 m güvenli: oyuncu (ve öğretici) sakin bir başlangıç yapsın
+    for (let z = -76; z > goalZ + 44; z -= stepZ) {
       const progress = Math.min(1, Math.abs(z) / Math.abs(goalZ));
       let count = progress < 0.33 ? 1 : progress < 0.7 ? (rand() < 0.65 ? 2 : 1) : 2 + (rand() < 0.5 ? 1 : 0);
       if (rand() < extraChance) count += 1;
@@ -389,7 +390,7 @@ export class ZombieManager {
       }
     });
     for (let i = 0; i < 10; i++) {
-      const zz = 32 + (i % 4) * 5.2;
+      const zz = 62 + (i % 4) * 5.2; // sürü öncüsü başlangıcın ~70 m arkasında
       const x = this._getRoadCenterX(zz) + (i - 4.5) * 2.8;
       const typeId = i % 5 === 0 ? 'runner' : i % 3 === 0 ? 'crawler' : 'casual';
       this._addZombie(x, zz, typeId, true, rand() * Math.PI * 2, worldColliders);
