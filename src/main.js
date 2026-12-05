@@ -1833,6 +1833,7 @@ class VadiKacisiGame {
     const valid = ['low', 'medium', 'high'].includes(q) ? q : 'medium';
     this.graphicsQuality = valid;
     if (savePref) this.saveManager.setGraphicsQuality(valid);
+    this.world?.streetLamps?.setQuality(valid);
     // Cap pixelRatio at 1.5 even on high (with MSAA on, 2x DPR quadruples fill-rate on Retina displays)
     const pr =
       valid === 'low'
@@ -3397,6 +3398,7 @@ class VadiKacisiGame {
       level: this.level,
       seed: this.levelSeed,
       zombieDensityMult: (levelConfig?.zombieDensityMult ?? 1.0) * (diffCfg.zombieDensityMult ?? 1.0),
+      quality: this.graphicsQuality,
     };
 
     this.world = buildWorld(this.scene, buildOpts);
@@ -7445,6 +7447,7 @@ class VadiKacisiGame {
       }
       this.weather?.update(dt, focusPos, this.camera);
       const zone = this._updateZoneAtmosphere(dt, focusPos.z);
+      this.world?.streetLamps?.update(dt, focusPos, this.effectiveDarkness ?? 0);
 
       if (this.doorAnim) {
         this.doorAnim.t += dt;

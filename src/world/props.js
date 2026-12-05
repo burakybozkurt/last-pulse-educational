@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { markShared, markSharedMap } from '../utils/dispose.js';
+import { createAbandonedCar } from './roadside.js';
 
 // Shared low-poly flat-shaded materials faithful to the moodboard palette
 const MAT = markSharedMap({
@@ -1382,59 +1383,9 @@ export function createMudPuddle(rx = 2.4, rz = 4.6) {
 
 // 18. Rusted Wrecked Car ("Hurda Araba" — pickup / sedan / van variants)
 export function createWreckedCar(variant = 0, paintHex = 0x8b4a32) {
-  const group = new THREE.Group();
-  const bodyMat = new THREE.MeshStandardMaterial({ color: paintHex, roughness: 0.88, flatShading: true });
-  const rustMat = new THREE.MeshStandardMaterial({ color: 0x6b3a24, roughness: 0.96, flatShading: true });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x333940, roughness: 0.85, metalness: 0.25, flatShading: true });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x1e262e, roughness: 0.4, flatShading: true });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x191c20, roughness: 0.95, flatShading: true });
-
-  const len = variant === 2 ? 4.4 : 4.0;
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.62, len), bodyMat);
-  chassis.position.y = 0.58;
-  chassis.castShadow = true;
-  chassis.receiveShadow = true;
-  group.add(chassis);
-
-  // Rust hood / bent open hood
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.12, 1.25), rustMat);
-  hood.position.set(0, 0.96, -1.18);
-  hood.rotation.x = variant === 1 ? -0.32 : 0.08;
-  hood.rotation.z = variant === 0 ? 0.1 : -0.06;
-  group.add(hood);
-
-  // Cabin roof (crushed/tilted slightly)
-  const cabLen = variant === 2 ? 2.5 : variant === 0 ? 1.35 : 1.75;
-  const cabZ = variant === 2 ? 0.45 : variant === 0 ? -0.15 : 0.22;
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.68, cabLen), bodyMat);
-  cabin.position.set(0, 1.22, cabZ);
-  cabin.rotation.z = 0.05;
-  cabin.castShadow = true;
-  group.add(cabin);
-
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, cabLen + 0.06), glassMat);
-  windshield.position.set(0, 1.22, cabZ);
-  group.add(windshield);
-
-  // Missing / flat wheels (one missing on purpose for junk look!)
-  const wGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.34, 9);
-  [
-    [-0.96, 0.4, -1.2],
-    [0.96, 0.4, -1.2],
-    [-0.96, 0.38, 1.25],
-  ].forEach(([wx, wy, wz], idx) => {
-    const w = new THREE.Mesh(wGeo, tireMat);
-    w.rotation.z = Math.PI / 2 + (idx === 1 ? 0.22 : 0);
-    w.position.set(wx, wy, wz);
-    group.add(w);
-  });
-
-  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.24, 0.24), metalMat);
-  bumper.position.set(0, 0.42, -len * 0.5 - 0.08);
-  bumper.rotation.z = -0.1;
-  group.add(bumper);
-
-  return group;
+  // Yeni ayrıntılı, tek çizim çağrılı hurda araç modeli (roadside.js)
+  const type = ['sedan', 'hatch', 'pickup'][((variant % 3) + 3) % 3];
+  return createAbandonedCar({ type, paint: paintHex, condition: 'wreck' });
 }
 
 // 19. Oil Barrel Cluster (destructible light prop)

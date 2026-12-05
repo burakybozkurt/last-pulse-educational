@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CHECKPOINT_GATES, WORLD, ENCOUNTERS, TRADER_OUTPOSTS } from '../config.js';
 import { disposeObject3D } from '../utils/dispose.js';
+import { planRuinedCabins, buildRoadsideDressing } from './roadside.js';
 import {
   TERRAIN_ZONES,
   RIVER_CONFIG,
@@ -258,6 +259,74 @@ export function buildWorld(scene, options = {}) {
   const goalPadY = getRawTerrainHeight(goalX, goalZ);
   registerTerrainPad({ x: goalX, z: goalZ - 12, flatR: 28.0, blendR: 12.0, targetY: goalPadY });
 
+  // Yol kenarı rezervleri (kulübe/araç/lamba) — ağaçlar ve diğer dekor bunlardan kaçınır
+  const roadsideReserve = [];
+
+  // Helper to check if a point is inside start, outpost, river, camp, landmark, extraction, or encounter clearings
+  const isClearZone = (x, z, pad = 11) => {
+    if (z < goalZ + 32) return true;
+    if (z > -28 && getDistanceToRoad(x, z) < 16) return true;
+    if (isInWaterFeature(x, z, 3.6)) return true;
+    for (const wf of waterfallSpecs) {
+      if (Math.abs(x - wf.x) < wf.width + 3.2 && Math.abs(z - wf.z) < 7.5) return true;
+    }
+    for (let i = 0; i < extractionCenters.length; i++) {
+      const ex = extractionCenters[i];
+      if ((x - ex.x) ** 2 + (z - ex.z) ** 2 < 10.5 * 10.5) return true;
+    }
+    for (const ec of encounterCoords) {
+      const distSq = (x - ec.x) ** 2 + (z - ec.z) ** 2;
+      if (distSq < pad * pad) return true;
+      if (Math.abs(z - ec.z) < 14 && getDistanceToRoad(x, z) < getTrailHalfWidth(z) + 3.5) {
+        return true;
+      }
+    }
+    for (const op of TRADER_OUTPOSTS) {
+      const ox = getRoadCenterX(op.z) + op.sideOffset;
+      const distSq = (x - ox) ** 2 + (z - op.z) ** 2;
+      if (distSq < (pad + 1.5) * (pad + 1.5)) return true;
+      if (Math.abs(z - op.z) < 15 && getDistanceToRoad(x, z) < getTrailHalfWidth(z) + 4.0) {
+        return true;
+      }
+    }
+    for (const cp of CHECKPOINT_GATES) {
+      if (Math.abs(z - cp.z) < 11.5 && getDistanceToRoad(x, z) < 19.5) return true;
+    }
+    for (const cc of campCenters) {
+      if (Math.abs(z - cc.z) > 10) continue;
+      if ((x - cc.x) ** 2 + (z - cc.z) ** 2 < 8.5 * 8.5) return true;
+    }
+    for (const lm of landmarkCenters) {
+      if (Math.abs(z - lm.z) > lm.clearR + 2) continue;
+      if ((x - lm.x) ** 2 + (z - lm.z) ** 2 < lm.clearR * lm.clearR) return true;
+    }
+    for (let i = 0; i < roadsideReserve.length; i++) {
+      const rv = roadsideReserve[i];
+      if (Math.abs(z - rv.z) > rv.r) continue;
+      if ((x - rv.x) ** 2 + (z - rv.z) ** 2 < rv.r * rv.r) return true;
+    }
+    return false;
+  };
+
+  // Yıkık kulübe yerleri: arazi pedleri terrain oluşturulmadan önce kaydedilmeli
+  const cabinPlans = planRuinedCabins({
+    rand,
+    goalZ,
+    riverZ: RIVER_CONFIG.Z,
+    riverHalf: RIVER_CONFIG.HALF_WIDTH,
+    streams,
+    isClearZone,
+    isInWaterFeature,
+    isOnAnyTrail,
+    trailOffsetToWorldX,
+    getTrailHalfWidth,
+    getRoadCenterX,
+    getRawTerrainHeight,
+    registerTerrainPad,
+    computePadTargetY,
+    reserve: roadsideReserve,
+  });
+
   // 2. Build Chunked Valley Terrain & Distant Mountains
   const terrain = createValleyTerrain();
   worldGroup.add(terrain);
@@ -302,46 +371,6 @@ export function buildWorld(scene, options = {}) {
     return ch;
   };
 
-  // Helper to check if a point is inside start, outpost, river, camp, landmark, extraction, or encounter clearings
-  const isClearZone = (x, z, pad = 11) => {
-    if (z < goalZ + 32) return true;
-    if (z > -28 && getDistanceToRoad(x, z) < 16) return true;
-    if (isInWaterFeature(x, z, 3.6)) return true;
-    for (const wf of waterfallSpecs) {
-      if (Math.abs(x - wf.x) < wf.width + 3.2 && Math.abs(z - wf.z) < 7.5) return true;
-    }
-    for (let i = 0; i < extractionCenters.length; i++) {
-      const ex = extractionCenters[i];
-      if ((x - ex.x) ** 2 + (z - ex.z) ** 2 < 10.5 * 10.5) return true;
-    }
-    for (const ec of encounterCoords) {
-      const distSq = (x - ec.x) ** 2 + (z - ec.z) ** 2;
-      if (distSq < pad * pad) return true;
-      if (Math.abs(z - ec.z) < 14 && getDistanceToRoad(x, z) < getTrailHalfWidth(z) + 3.5) {
-        return true;
-      }
-    }
-    for (const op of TRADER_OUTPOSTS) {
-      const ox = getRoadCenterX(op.z) + op.sideOffset;
-      const distSq = (x - ox) ** 2 + (z - op.z) ** 2;
-      if (distSq < (pad + 1.5) * (pad + 1.5)) return true;
-      if (Math.abs(z - op.z) < 15 && getDistanceToRoad(x, z) < getTrailHalfWidth(z) + 4.0) {
-        return true;
-      }
-    }
-    for (const cp of CHECKPOINT_GATES) {
-      if (Math.abs(z - cp.z) < 11.5 && getDistanceToRoad(x, z) < 19.5) return true;
-    }
-    for (const cc of campCenters) {
-      if (Math.abs(z - cc.z) > 10) continue;
-      if ((x - cc.x) ** 2 + (z - cc.z) ** 2 < 8.5 * 8.5) return true;
-    }
-    for (const lm of landmarkCenters) {
-      if (Math.abs(z - lm.z) > lm.clearR + 2) continue;
-      if ((x - lm.x) ** 2 + (z - lm.z) ** 2 < lm.clearR * lm.clearR) return true;
-    }
-    return false;
-  };
 
   // 3. Natural Water Visuals: Ponds, Streams & Cliffside Waterfalls (inside chunks!)
   ponds.forEach((p) => {
@@ -653,6 +682,7 @@ export function buildWorld(scene, options = {}) {
       const bollard = createSolarBollard();
       bollard.position.set(bx, getTerrainHeight(bx, z), z);
       addToChunk(bollard, z);
+      roadsideReserve.push({ x: bx, z, r: 1.2 });
     }
 
     if (Math.abs(slope) > 0.36 && !isClearZone(getRoadCenterX(z), z, 11)) {
@@ -690,6 +720,30 @@ export function buildWorld(scene, options = {}) {
       }
     }
   }
+
+  // 6b. Yol kenarı dekoru: yıkık kulübeler, terk edilmiş araçlar, zincirleme kazalar, sokak lambaları
+  const roadside = buildRoadsideDressing({
+    rand,
+    goalZ,
+    riverZ: RIVER_CONFIG.Z,
+    riverHalf: RIVER_CONFIG.HALF_WIDTH,
+    quality: cfgIn.quality || 'medium',
+    worldGroup,
+    addToChunk,
+    chunkGroupFor: (z) => getChunkForZ(z).group,
+    colliders,
+    reserve: roadsideReserve,
+    cabinPlans,
+    isClearZone,
+    isOnAnyTrail,
+    isInWaterFeature,
+    trailOffsetToWorldX,
+    getTrailHalfWidth,
+    getRoadYaw,
+    getTerrainHeight,
+    getTerrainNormal,
+    alignToTerrain,
+  });
 
   // 7. Forest Trees (spread organically across the widened 180m valley floor!)
   for (let z = 30; z > WORLD.GOAL_Z - 60; z -= 9.5) {
@@ -1266,6 +1320,7 @@ export function buildWorld(scene, options = {}) {
     rampRoutes,
     extractionZones,
     militaryBase,
+    streetLamps: roadside.lamps,
     goalPos: new THREE.Vector3(goalX, goalY, goalZ),
   };
 }
@@ -1442,6 +1497,7 @@ export function resetTrees(trees, colliders) {
 
 export function disposeWorld(scene, world) {
   if (!world || !world.worldGroup) return;
+  world.streetLamps?.dispose();
   scene.remove(world.worldGroup);
   disposeObject3D(world.worldGroup);
 }
