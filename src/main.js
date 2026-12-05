@@ -1023,6 +1023,7 @@ class VadiKacisiGame {
     });
     document.getElementById('btn-start-direct')?.addEventListener('click', () => this._startWithLoading('level'));
     document.getElementById('btn-start-tutorial')?.addEventListener('click', () => this.startTutorialRun());
+    document.getElementById('btn-start-demo')?.addEventListener('click', () => this.startDemoRun());
     const btnStartSkills = document.getElementById('btn-start-skills');
     if (btnStartSkills) btnStartSkills.addEventListener('click', () => this.openSkillsModal('title'));
     document.getElementById('btn-pause-main-menu')?.addEventListener('click', () => this.returnToMainMenu());
@@ -1962,7 +1963,9 @@ class VadiKacisiGame {
     }
   }
 
-  _startWithLoading(target = 'level') {
+  _startWithLoading(target = 'level', { demo = false } = {}) {
+    this._demoMode = demo;
+    this._demoPending = demo;
     const resolvedTarget = target === 'base' && !this.isBaseUnlocked() ? 'level' : target;
     this.sound.unlock();
     this._clearInput();
@@ -1972,7 +1975,7 @@ class VadiKacisiGame {
       window.LastPulseUI && typeof window.LastPulseUI.runLoadingTransition === 'function';
     const launch = () => {
       if (resolvedTarget === 'level') {
-        this.deployToLevel({ playIntroIfFirst: true, deferIntroStart: !!hasLoadingUi });
+        this.deployToLevel({ playIntroIfFirst: !demo, deferIntroStart: !!hasLoadingUi && !demo });
       } else {
         this.enterBaseMap('title');
       }
@@ -1999,6 +2002,7 @@ class VadiKacisiGame {
     this._clearHudFx();
     this.tutorial?.abort();
     this.fieldGaragePanel?.hide();
+    this._demoMode = false;
     this.state = 'title';
     this.fpLook?.sync();
     this.ui.hud.classList.add('hidden');
@@ -2083,6 +2087,10 @@ class VadiKacisiGame {
     }
 
     this._enterGameplayAfterBuild();
+    if (this._demoMode && this._demoPending) {
+      this._demoPending = false;
+      this._applyDemoSetup();
+    }
   }
 
   _enterGameplayAfterBuild() {
@@ -3716,6 +3724,7 @@ class VadiKacisiGame {
   }
 
   restartGame() {
+    if (this._demoMode) this._demoPending = true;
     this.deployToLevel({ playIntroIfFirst: false });
   }
 
@@ -9140,6 +9149,34 @@ class VadiKacisiGame {
       collected: false,
       bonusFoot: false,
     });
+  }
+
+  /** Jüri sunumu: gece + fırtına, sürü dibinde, ilk Saha Garajı'na yakın Bölüm 1 ortası */
+  startDemoRun() {
+    this.saveManager.state.selectedLevelId = LEVELS[0].id;
+    this._startWithLoading('level', { demo: true });
+  }
+
+  _applyDemoSetup() {
+    // Kurtulan karşılaşmalarına 45 m'den yakın olmayan, ilk garajdan önceki bir nokta seç
+    let z = -268;
+    for (let c = -250; c > -340; c -= 6) {
+      const ok = this.survivors.encounters.every((e) => Math.abs(e.pos.z - c) > 45);
+      if (ok) {
+        z = c;
+        break;
+      }
+    }
+    this.vehicle.setPose(getRoadCenterX(z), z, getRoadYaw(z));
+    this.vehicle.speed = 0;
+    this.hordeZ = z + 42;
+    this.timeOfDay.setTime01(0.9);
+    this._applyWeatherSchedule(0, true);
+    this.inventory.parts = Math.max(this.inventory.parts, 6);
+    this.inventory.scrap = Math.max(this.inventory.scrap, 2);
+    this.vehicle.addNitro(60);
+    this.cameraRig.initialized = false;
+    this.showToast('HIZLI DEMO: gece, fırtına ve sürü dibinde! İleride Saha Garajı, sonunda Tahliye Tepesi.', 'warning');
   }
 
   /** Ana menüden öğreticiyle Bölüm 1'i başlat */
