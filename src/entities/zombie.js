@@ -569,8 +569,12 @@ export class ZombieManager {
       z.timer = 0.28;
       z.airY = 0.22;
       z.koFallDir = 1;
-      z.vel.set(dirX * speedBoost, 5.4 + Math.min(2.6, speedBoost * 0.14), dirZ * speedBoost);
+      // Ragdoll uçuşu: hızla orantılı yükseklik + takla/yuvarlanma
+      z.vel.set(dirX * speedBoost, 6.0 + Math.min(4.8, speedBoost * 0.21), dirZ * speedBoost);
       z.yaw = Math.atan2(dirX, dirZ);
+      const spinMag = 7 + Math.random() * 6 + Math.min(6, speedBoost * 0.15);
+      z.koSpin = Math.random() < 0.7 ? -spinMag : spinMag;
+      z.koRoll = (Math.random() - 0.5) * 9;
     } else {
       const resist = z.getKnockbackResistance();
       z.state = 'stagger';
@@ -871,18 +875,32 @@ export class ZombieManager {
           if (z.airY <= 0) {
             z.airY = 0;
             if (Math.abs(z.vel.y) > 3.2) {
-              z.vel.y = Math.abs(z.vel.y) * 0.22;
+              if (callbacks && callbacks.onZombieBounce) callbacks.onZombieBounce(z, Math.abs(z.vel.y));
+              z.vel.y = Math.abs(z.vel.y) * 0.3;
               z.vel.x *= 0.55;
               z.vel.z *= 0.55;
+              if (z.koSpin) z.koSpin *= 0.35;
+              if (z.koRoll) z.koRoll *= 0.3;
             } else {
               z.landed = true;
               z.vel.y = 0;
             }
           }
 
-          const targetRotX = z.koFallDir * (Math.PI * 0.5);
-          z.parts.pivot.rotation.x = THREE.MathUtils.lerp(z.parts.pivot.rotation.x, targetRotX, Math.min(1, dt * 10));
-          z.parts.pivot.rotation.z = THREE.MathUtils.lerp(z.parts.pivot.rotation.z, 0, Math.min(1, dt * 8));
+          const pv = z.parts.pivot.rotation;
+          const falling = z.vel.y < -1.5 && z.airY < 1.1;
+          if (z.koSpin && !falling) {
+            pv.x += z.koSpin * dt;
+            pv.z += (z.koRoll || 0) * dt;
+          } else {
+            // İnişe yakın: en yakın "yatar" açıya otur (tam turlar korunur → sıçrama yok)
+            const TAU = Math.PI * 2;
+            const baseX = z.koFallDir * (Math.PI * 0.5);
+            const targetRotX = baseX + Math.round((pv.x - baseX) / TAU) * TAU;
+            const targetRotZ = Math.round(pv.z / TAU) * TAU;
+            pv.x = THREE.MathUtils.lerp(pv.x, targetRotX, Math.min(1, dt * 12));
+            pv.z = THREE.MathUtils.lerp(pv.z, targetRotZ, Math.min(1, dt * 10));
+          }
           const standY = z.parts.isQuadruped ? 0.46 : STAND_PIVOT_Y;
           const heightBlend = THREE.MathUtils.clamp(z.airY / 0.85, 0, 1);
           z.parts.pivot.position.y = THREE.MathUtils.lerp(LYING_PIVOT_Y, standY, heightBlend);

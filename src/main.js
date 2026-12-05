@@ -7367,6 +7367,7 @@ class VadiKacisiGame {
         this._garageExclude.clear();
         this._garageExclude.add(gv.group);
         this.occluder.update(this.camera.position, this._garageFocus, [this.garageBase.scene], {
+          camera: this.camera,
           exclude: this._garageExclude,
           spread: 1.3,
           dt,
@@ -7978,6 +7979,24 @@ class VadiKacisiGame {
             }
             this.particles.spawnBurst(z.pos, combo >= 3 ? 0x38f2ff : 0xfacc15, 7);
             this.cameraRig.shake(0.32, 0.16);
+            // Darbe hissi: koyu sıçrama, ön cama leke, ağır darbede an'lık donma, kombo/dev leşte ağır çekim
+            const ramSpeed = Math.abs(this.vehicle.speed);
+            if (killed) {
+              this.particles.spawnBurst(z.pos, 0x5c1a14, 8);
+              const splatChance = this.vehicle.nitroActive ? 0.55 : ramSpeed > 11 ? 0.28 : 0;
+              if (this.inVehicle && Math.random() < splatChance && performance.now() > (this._splatCd || 0)) {
+                this._splatCd = performance.now() + 3800;
+                this.postFX.splat(0.9);
+                this.sound.playWindowBang?.();
+              }
+            }
+            if (killed && (heavyHit || ramSpeed > 16)) this.requestHitStop(z.classType === 'behemoth' ? 0.11 : 0.055);
+            if (combo === 3 || combo === 6 || combo === 10 || (killed && z.classType === 'behemoth')) {
+              if (this.requestSlowMo(combo >= 6 ? 0.9 : 0.65, 0.3)) {
+                this.cameraRig.shake(0.45, 0.28);
+                this.postFX.flash(0.12);
+              }
+            }
             const broke = this.vehicle.takeDamage(
               z.classType === 'behemoth' || z.variant.id === 'bruiser' ? 7.5 : 3.0,
               true
@@ -8041,6 +8060,9 @@ class VadiKacisiGame {
           },
           onZombieKoPoof: (pos) => {
             this.particles.spawnKoPoof(pos);
+          },
+          onZombieBounce: (z, impact) => {
+            this.particles.spawnDust(z.pos, impact > 6 ? 4 : 2, 0xb8a888);
           },
           onZombieHit: (z, hitCar) => {
             if (hitCar) {
@@ -8475,6 +8497,7 @@ class VadiKacisiGame {
         // Konuşulan kişiyle kamera arasına giren ağaç tacı / dal / direkleri gizle
         if (this.state !== 'crewChat') {
           this.occluder.update(this.camera.position, this._dialogueCamLook, [this.scene], {
+            camera: this.camera,
             sticky: true,
             spread: 0.55,
             endPad: 0.7,
@@ -8500,6 +8523,46 @@ class VadiKacisiGame {
       this._applyHordeRevealCamera(dt);
     }
     this._updateWorldPrompts();
+  }
+
+  /** Ağır çekim isteği: dur sn boyunca simülasyon scale hızında akar (soğuma süresiyle) */
+  requestSlowMo(dur = 0.6, scale = 0.32, { force = false } = {}) {
+    const now = performance.now();
+    if (!force && now < (this._slowMoCooldownUntil || 0)) return false;
+    this._slowMo = { t: 0, dur, scale };
+    this._slowMoCooldownUntil = now + 5500;
+    return true;
+  }
+
+  /** Çok kısa "hit-stop": ağır darbede ekran bir an donar */
+  requestHitStop(dur = 0.06) {
+    this._hitStop = Math.max(this._hitStop || 0, dur);
+  }
+
+  _updateTimeScale(dt) {
+    let scale = 1;
+    if (this._hitStop > 0) {
+      this._hitStop -= dt;
+      scale = 0.04;
+    }
+    if (this._slowMo) {
+      const m = this._slowMo;
+      m.t += dt;
+      // Hızlı giriş, yumuşak çıkış
+      const inK = Math.min(1, m.t / 0.08);
+      const outK = THREE.MathUtils.clamp((m.dur - m.t) / 0.28, 0, 1);
+      const k = Math.min(inK, outK);
+      scale = Math.min(scale, 1 - (1 - m.scale) * k);
+      this._slowMoAmount = k;
+      if (m.t >= m.dur) {
+        this._slowMo = null;
+        this._slowMoAmount = 0;
+      }
+    } else {
+      this._slowMoAmount = 0;
+    }
+    this._timeScale = scale;
+    return scale;
   }
 
   // Bölüm açılışı: kamera ~3.4 sn boyunca geriye dönüp yolu kaplayan sürüyü gösterir, sonra araca döner.
@@ -8574,7 +8637,9 @@ class VadiKacisiGame {
     }
     this._pauseRendered = false;
 
-    this._step(dt);
+    // Ağır çekim / çarpma duraklaması: yalnızca simülasyon yavaşlar, efektler ve arayüz gerçek zamanlı akar
+    const simDt = this.state === 'playing' ? dt * this._updateTimeScale(dt) : dt;
+    this._step(simDt);
     this._updatePostFX(dt);
     if (this.state === 'cabin' || this.state === 'cabin_ui') {
       this.postFX.render(this.cabinInterior.scene, this.camera);

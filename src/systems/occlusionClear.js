@@ -38,7 +38,9 @@ export class OcclusionClearer {
    * @param {object} opts { exclude:Set<Object3D>, spread:number (yan ışın açıklığı, m), sticky:boolean }
    */
   update(eye, target, roots, opts = {}) {
-    const { exclude = null, spread = 0.7, sticky = false, interval = 0.12, dt = 0.016, endPad = 0.45 } = opts;
+    const { exclude = null, spread = 0.7, sticky = false, interval = 0.12, dt = 0.016, endPad = 0.45, camera = null } = opts;
+    // Sprite'lar (toz, efekt) raycast için kamera ister; verilmezse sahnedeki sprite'lar hata fırlatır
+    this._ray.camera = camera || this._fallbackCam || (this._fallbackCam = new THREE.PerspectiveCamera());
     this._timer -= dt;
     if (this._timer > 0) return;
     this._timer = interval;
