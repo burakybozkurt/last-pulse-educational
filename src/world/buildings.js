@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { markSharedMap } from '../utils/dispose.js';
+import { MeshBuilder, SHARED_MAT } from './roadside.js';
 
 // ─────────────────────────────────────────────
 //  Shared building materials (kıyamet-sonrası)
@@ -110,91 +111,175 @@ export function createEVStation() {
 // ─────────────────────────────────────────────
 export function createRuinedHouse(variant = 0, lootType = 'medkit') {
   const group = new THREE.Group();
+  const rand = Math.random;
+  const b = new MeshBuilder(rand);
+  const C = {
+    plaster: 0x8a8e7c,
+    plasterDark: 0x737664,
+    stone: 0x9c9f8e,
+    base: 0x626456,
+    brick: 0x8a4b3a,
+    wood: 0x7a5438,
+    woodDark: 0x5e3d26,
+    frame: 0x3b2a1e,
+    metal: 0x556070,
+    metalRust: 0x7c4a2a,
+    rubble: 0x6f7163,
+  };
 
-  // Grounded stone foundation plinth (prevents floating or sunken corners)
-  const plinth = new THREE.Mesh(new THREE.BoxGeometry(8.6, 1.4, 7.6), BMAT.concreteDark);
-  plinth.position.y = -0.68;
-  plinth.receiveShadow = true;
-  group.add(plinth);
+  // Zemin kaidesi (köşeler havada kalmasın)
+  if (variant === 2) b.box(5.8, 1.4, 4.8, C.stone, { y: -0.68, jitter: 0.05 });
+  else b.box(8.6, 1.4, 7.6, C.stone, { y: -0.68, jitter: 0.05 });
+
+  /** Pencere/kapı boşluklu duvar: axis 'x' → duvar x boyunca uzanır (kalınlık z'de) */
+  const wall = ({ axis, at, from, to, h, t = 0.4, holes = [], color = C.plaster, jagged = 0 }) => {
+    const span = to - from;
+    const put = (u0, u1, y0, y1, col = color) => {
+      if (u1 - u0 < 0.05 || y1 - y0 < 0.05) return;
+      const mid = (u0 + u1) / 2;
+      const o = axis === 'x' ? { x: mid, y: (y0 + y1) / 2, z: at } : { x: at, y: (y0 + y1) / 2, z: mid };
+      if (axis === 'x') b.box(u1 - u0, y1 - y0, t, col, o);
+      else b.box(t, y1 - y0, u1 - u0, col, o);
+    };
+    // Sütunlara böl: delikler arası dolu sütunlar, delik sütunlarında alt/üst parçalar
+    const cuts = [from, to];
+    holes.forEach((hh) => cuts.push(hh.u0, hh.u1));
+    cuts.sort((a, c) => a - c);
+    for (let i = 0; i < cuts.length - 1; i++) {
+      const u0 = cuts[i];
+      const u1 = cuts[i + 1];
+      const mid = (u0 + u1) / 2;
+      // Yıkık üst kenar: sütun yüksekliği rastgele düşer
+      const top = jagged > 0 ? h - rand() * jagged * (0.4 + Math.abs(mid - from) / span) : h;
+      const hole = holes.find((hh) => mid > hh.u0 && mid < hh.u1);
+      if (hole) {
+        put(u0, u1, 0, hole.y0);
+        put(u0, u1, hole.y1, Math.max(hole.y1, top));
+        if (top < hole.y0 + 0.3) continue; // duvar pencerenin altında kırılmış: çerçeve yok
+        // Koyu ahşap pencere/kapı çerçevesi
+        const fw = 0.09;
+        const fo = (u, y, w, hgt) =>
+          axis === 'x'
+            ? b.box(w, hgt, t + 0.06, C.frame, { x: u, y, z: at })
+            : b.box(t + 0.06, hgt, w, C.frame, { x: at, y, z: u });
+        if (hole.y0 > 0.05) fo((u0 + u1) / 2, hole.y0, u1 - u0 + fw * 2, fw);
+        fo((u0 + u1) / 2, Math.min(hole.y1, top), u1 - u0 + fw * 2, fw);
+        fo(u0, (hole.y0 + Math.min(hole.y1, top)) / 2, fw, Math.min(hole.y1, top) - hole.y0);
+        fo(u1, (hole.y0 + Math.min(hole.y1, top)) / 2, fw, Math.min(hole.y1, top) - hole.y0);
+      } else {
+        put(u0, u1, 0, top);
+        // Dökülen sıvanın altından görünen tuğlalar
+        if (rand() < 0.45 && top > 1.2) {
+          const bu = u0 + 0.3 + rand() * Math.max(0.1, u1 - u0 - 0.9);
+          const by = 0.6 + rand() * (top - 1.2);
+          for (let r = 0; r < 3; r++) {
+            for (let c = 0; c < 2 + (r % 2); c++) {
+              const uu = bu + c * 0.3 + (r % 2) * 0.15;
+              const yy = by + r * 0.14;
+              if (axis === 'x') b.box(0.26, 0.11, 0.05, C.brick, { x: uu, y: yy, z: at + (t / 2 + 0.01) * Math.sign(at || 1) });
+              else b.box(0.05, 0.11, 0.26, C.brick, { x: at + (t / 2 + 0.01) * Math.sign(at || 1), y: yy, z: uu });
+            }
+          }
+        }
+      }
+    }
+  };
+
+  /** Köşe taşları (dönüşümlü uzun/kısa bloklar) */
+  const quoins = (x, z, h) => {
+    for (let y = 0.25, k = 0; y < h - 0.2; y += 0.5, k++) {
+      const long = k % 2 === 0;
+      b.box(long ? 0.62 : 0.48, 0.42, long ? 0.48 : 0.62, C.stone, { x, y, z, jitter: 0.1 });
+    }
+  };
+
+  /** Döküntü yığını */
+  const rubble = (x, z, n, spread = 1.2) => {
+    for (let i = 0; i < n; i++) {
+      const r = 0.14 + rand() * 0.26;
+      b.add(new THREE.DodecahedronGeometry(r, 0), rand() < 0.3 ? C.brick : C.rubble, {
+        x: x + (rand() - 0.5) * spread * 2,
+        y: r * 0.6,
+        z: z + (rand() - 0.5) * spread,
+        rx: rand() * 3,
+        ry: rand() * 3,
+        sy: 0.7,
+        jitter: 0.12,
+      });
+    }
+  };
 
   if (variant === 0) {
-    const wall1 = new THREE.Mesh(new THREE.BoxGeometry(6, 3.5, 0.4), BMAT.concrete);
-    wall1.position.set(0, 1.75, -3.1);
-    wall1.castShadow = true;
-    group.add(wall1);
-
-    const wall2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 3.5, 6), BMAT.concrete);
-    wall2.position.set(-2.8, 1.75, 0);
-    wall2.castShadow = true;
-    group.add(wall2);
-
-    // Partial collapsed wall
-    const wallCollapsed = new THREE.Mesh(new THREE.BoxGeometry(3, 1.6, 0.4), BMAT.concreteDark);
-    wallCollapsed.position.set(1.5, 0.8, 3.1);
-    wallCollapsed.rotation.x = 0.35;
-    wallCollapsed.castShadow = true;
-    group.add(wallCollapsed);
-
-    // Collapsed roof chunks
-    const roof1 = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.3, 3.2), BMAT.woodWorn);
-    roof1.position.set(-0.5, 1.4, 1.5);
-    roof1.rotation.x = 0.4;
-    roof1.castShadow = true;
-    group.add(roof1);
+    // Taş ev kalıntısı: pencereli arka duvar, kırık yan duvar, çökmüş ön duvar ve kiriş iskeleti
+    wall({ axis: 'x', at: -3.1, from: -3, to: 3, h: 3.5, holes: [{ u0: -1.6, u1: -0.4, y0: 1.3, y1: 2.4 }, { u0: 0.9, u1: 2.0, y0: 1.3, y1: 2.4 }] });
+    wall({ axis: 'z', at: -2.8, from: -2.9, to: 3.1, h: 3.5, jagged: 1.9, holes: [{ u0: 0.2, u1: 1.3, y0: 1.2, y1: 2.3 }] });
+    quoins(-2.85, -3.15, 3.5);
+    quoins(2.85, -3.15, 2.9);
+    // Çökmüş ön duvar parçası
+    b.box(3, 1.6, 0.4, C.plasterDark, { x: 1.5, y: 0.8, z: 3.1, rx: 0.35 });
+    b.box(1.6, 0.9, 0.4, C.plasterDark, { x: -1.6, y: 0.4, z: 3.0, rx: -0.5, ry: 0.2 });
+    // Çökmüş çatı: kirişler + tahta parçası
+    b.box(4.5, 0.3, 3.2, C.woodDark, { x: -0.5, y: 1.4, z: 1.5, rx: 0.4 });
+    for (let i = 0; i < 3; i++) {
+      b.box(0.18, 0.2, 6.2, C.wood, { x: -2 + i * 1.6, y: 3.3 - i * 0.55, z: -0.1, rx: 0.08 + i * 0.16, rz: (rand() - 0.5) * 0.2 });
+    }
+    rubble(1.2, 2.2, 9, 1.6);
+    rubble(-1.8, -1.6, 4, 0.8);
   } else if (variant === 1) {
-    // 2-story house shell
-    const floor1 = new THREE.Mesh(new THREE.BoxGeometry(8, 0.9, 7), BMAT.concrete);
-    floor1.position.y = -0.15;
-    floor1.receiveShadow = true;
-    group.add(floor1);
-
-    [
-      [0, 2, -3.3, 8, 4, 0.4],
-      [3.6, 2, 0, 0.4, 4, 7],
-      [-3.6, 2, 0, 0.4, 4, 7],
-    ].forEach(([x, y, z, w, h, d]) => {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), BMAT.concrete);
-      wall.position.set(x, y, z);
-      wall.castShadow = true;
-      group.add(wall);
-    });
-
-    // Ruined second floor ceiling
-    const ceil = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.3, 6.4), BMAT.woodWorn);
-    ceil.position.set(0, 4.1, 0);
-    ceil.rotation.z = 0.06;
-    group.add(ceil);
-
-    // Collapsed part
-    const rubble = new THREE.Mesh(new THREE.BoxGeometry(3, 1.2, 2.5), BMAT.concreteDark);
-    rubble.position.set(1.5, 0.6, 2.5);
-    rubble.rotation.set(0.1, 0.2, 0);
-    group.add(rubble);
+    // İki katlı kabuk: pencere sıraları, kat döşemesi, yarısı yıkılmış üst kat ve sarkan demirler
+    b.box(8, 0.9, 7, C.plaster, { y: -0.15, jitter: 0.04 });
+    const winRow = (y0) => [
+      { u0: -2.9, u1: -1.9, y0, y1: y0 + 1.1 },
+      { u0: -0.5, u1: 0.5, y0, y1: y0 + 1.1 },
+      { u0: 1.9, u1: 2.9, y0, y1: y0 + 1.1 },
+    ];
+    wall({ axis: 'x', at: -3.3, from: -4, to: 4, h: 4, holes: winRow(1.1) });
+    wall({ axis: 'z', at: 3.6, from: -3.5, to: 3.5, h: 4, holes: [{ u0: -1.8, u1: -0.8, y0: 1.1, y1: 2.2 }, { u0: 0.9, u1: 1.9, y0: 1.1, y1: 2.2 }] });
+    wall({ axis: 'z', at: -3.6, from: -3.5, to: 3.5, h: 4, jagged: 1.4, holes: [{ u0: -0.6, u1: 0.4, y0: 1.1, y1: 2.2 }] });
+    quoins(-3.8, -3.3, 4);
+    quoins(3.8, -3.3, 4);
+    // Üst kat: kırık döşeme + yarım duvar
+    b.box(7.2, 0.3, 6.4, C.woodDark, { y: 4.1, rz: 0.06 });
+    for (let i = 0; i < 4; i++) {
+      const x = -3.6 + i * 1.3;
+      const hh = 1.6 - i * 0.35 - rand() * 0.3;
+      b.box(1.3, hh, 0.36, C.plasterDark, { x, y: 4.25 + hh / 2, z: -3.3 });
+    }
+    // Sarkan inşaat demirleri
+    for (let i = 0; i < 5; i++) {
+      b.cyl(0.025, 0.025, 0.9 + rand() * 0.6, 4, C.metalRust, { x: 1.5 + i * 0.45, y: 4.5, z: -3.3 + rand() * 0.2, rz: (rand() - 0.5) * 0.5, rx: -0.3 });
+    }
+    rubble(1.5, 2.5, 12, 1.8);
   } else {
-    // Simple wooden shack / baraka
-    const base = new THREE.Mesh(new THREE.BoxGeometry(5, 0.85, 4), BMAT.wood);
-    base.position.y = -0.18;
-    base.receiveShadow = true;
-    group.add(base);
-
-    [
-      [0, 1.5, -1.9, 5, 3, 0.25],
-      [2.25, 1.5, 0, 0.25, 3, 4],
-      [-2.25, 1.5, 0, 0.25, 3, 4],
-    ].forEach(([x, y, z, w, h, d]) => {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), BMAT.woodWorn);
-      wall.position.set(x, y, z);
-      wall.castShadow = true;
-      group.add(wall);
-    });
-
-    // Corrugated metal roof
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.2, 4.4), BMAT.roofMetal);
-    roof.position.set(0, 3.2, 0);
-    roof.rotation.x = 0.08;
-    roof.castShadow = true;
-    group.add(roof);
+    // Ahşap baraka: tek tek tahtalar (eksik/kırık olanlar), köşe direkleri, oluklu sac çatı
+    b.box(5, 0.85, 4, C.wood, { y: -0.18, jitter: 0.06 });
+    const planks = (axis, at, from, to, h) => {
+      for (let u = from + 0.16; u < to - 0.1; u += 0.34) {
+        if (rand() < 0.08) continue; // eksik tahta
+        const ph = h - rand() * (rand() < 0.2 ? 1.2 : 0.15);
+        const col = rand() < 0.5 ? C.wood : C.woodDark;
+        if (axis === 'x') b.box(0.3, ph, 0.12, col, { x: u, y: ph / 2, z: at, rz: (rand() - 0.5) * 0.04, jitter: 0.12 });
+        else b.box(0.12, ph, 0.3, col, { x: at, y: ph / 2, z: u, rx: (rand() - 0.5) * 0.04, jitter: 0.12 });
+      }
+    };
+    planks('x', -1.9, -2.5, 2.5, 3);
+    planks('z', 2.25, -2, 2, 3);
+    planks('z', -2.25, -2, 0.6, 3); // kapı boşluğu
+    [[-2.3, -1.95], [2.3, -1.95], [-2.3, 1.95], [2.3, 1.95]].forEach(([x, z]) => b.box(0.22, 3.1, 0.22, C.frame, { x, y: 1.55, z }));
+    // Yatay kuşak
+    b.box(5, 0.14, 0.16, C.frame, { y: 2.2, z: -1.82 });
+    // Oluklu sac çatı: dönüşümlü şeritler, bir köşesi kalkık
+    for (let i = 0; i < 9; i++) {
+      const x = -2.4 + i * 0.6;
+      b.box(0.62, i % 2 ? 0.06 : 0.12, 4.4, i === 7 ? C.metalRust : C.metal, { x, y: 3.25 + x * 0.0, z: 0, rx: 0.08, rz: i === 8 ? -0.35 : 0, jitter: 0.08 });
+    }
+    rubble(1.6, 1.4, 4, 0.8);
   }
+
+  const mesh = new THREE.Mesh(b.build({ aoHeight: 1.1, aoMin: 0.6 }), SHARED_MAT);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  group.add(mesh);
 
   // Loot crate inside
   const lootCrate = new THREE.Group();

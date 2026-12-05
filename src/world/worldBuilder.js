@@ -1326,6 +1326,18 @@ export function buildWorld(scene, options = {}) {
     gatePos: new THREE.Vector3(goalX + 10 * bSin, goalY, goalZ + 10 * bCos),
   };
 
+  // Gölge bütçesi: yarıçapı ~0,45 m'den küçük süs nesneleri (çakıl, döküntü, şişe, küçük parçalar)
+  // gölge haritasına çizilmez. Gölgeleri neredeyse görünmez ama her biri ayrı bir çizim çağrısıydı.
+  worldGroup.updateMatrixWorld(true);
+  chunks.forEach((ch) =>
+    ch.group.traverse((o) => {
+      if (!o.isMesh || !o.castShadow || o.isInstancedMesh) return;
+      const geo = o.geometry;
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      if (geo.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() < 0.45) o.castShadow = false;
+    })
+  );
+
   return {
     worldGroup,
     terrain,
@@ -1364,6 +1376,10 @@ export function cullWorldByCamera(world, camera, options = null) {
   _frustum.setFromProjectionMatrix(_projScreenMatrix);
 
   const mirrorRearZ = options && options.mirrorRearZ !== undefined ? options.mirrorRearZ : null;
+  // Sisin tamamen kapattığı mesafe: bunun ötesindeki nesneler zaten sis rengindedir, çizmeye gerek yok.
+  // Arazi ve dağlar kalır (ufuk çizgisi bozulmasın); yol kenarı nesneleri, NPC'ler ve zombiler gizlenir.
+  const maxDist = options && options.maxDist ? options.maxDist : Infinity;
+  const camPos = camera.position;
   let visibleCount = 0;
 
   for (let i = 0; i < world.chunks.length; i++) {
@@ -1375,6 +1391,8 @@ export function cullWorldByCamera(world, camera, options = null) {
     ch.group.visible = inView;
     if (ch.terrainChunk) ch.terrainChunk.visible = inView;
     if (inView) visibleCount++;
+    const far = inView && ch.box.distanceToPoint(camPos) > maxDist;
+    if (far !== !!ch._far) setChunkFar(ch, far);
   }
   world.visibleChunks = visibleCount;
 
@@ -1392,7 +1410,7 @@ export function cullWorldByCamera(world, camera, options = null) {
       const enc = options.encounters[i];
       _tmpSphere.center.copy(enc.pos);
       _tmpSphere.radius = 9.0;
-      enc.group.visible = _frustum.intersectsSphere(_tmpSphere);
+      enc.group.visible = enc.pos.distanceTo(camPos) < maxDist + 9 && _frustum.intersectsSphere(_tmpSphere);
     }
   }
 
@@ -1405,7 +1423,7 @@ export function cullWorldByCamera(world, camera, options = null) {
       }
       _tmpSphere.center.copy(z.pos);
       _tmpSphere.radius = 2.6;
-      z.mesh.visible = _frustum.intersectsSphere(_tmpSphere);
+      z.mesh.visible = z.pos.distanceTo(camPos) < maxDist && _frustum.intersectsSphere(_tmpSphere);
     }
   }
 
@@ -1422,6 +1440,24 @@ export function cullWorldByCamera(world, camera, options = null) {
       _tmpSphere.center.set(g.roadX, g.roadY || 0, g.z);
       _tmpSphere.radius = 22;
       g.group.visible = _frustum.intersectsSphere(_tmpSphere);
+    }
+  }
+}
+
+// Uzak parça: içindeki nesneleri gizle, yalnızca uzaktan da görünmesi istenenleri (gece parlayan
+// lamba ampulleri, userData.keepFar) bırak. Yalnızca durum değişince dolaşılır.
+function setChunkFar(ch, far) {
+  ch._far = far;
+  const kids = ch.group.children;
+  for (let i = 0; i < kids.length; i++) {
+    const o = kids[i];
+    if (o.userData.keepFar) continue;
+    if (far) {
+      o.userData._farHidden = o.visible;
+      o.visible = false;
+    } else if (o.userData._farHidden !== undefined) {
+      o.visible = o.userData._farHidden;
+      o.userData._farHidden = undefined;
     }
   }
 }

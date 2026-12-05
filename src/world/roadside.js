@@ -6,7 +6,7 @@ import { markShared } from '../utils/dispose.js';
 // Her model, yüz başına hafif renk sapması ve zemine yakın "ortam gölgesi" taşıyan tek bir
 // vertex-renkli geometriye birleştirilir → model başına tek çizim çağrısı, dokusuz ama zengin görünüm.
 
-const SHARED_MAT = markShared(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+export const SHARED_MAT = markShared(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
 
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
@@ -609,6 +609,7 @@ export class StreetLamps {
     parent.add(holder);
     const lamp = { x, z, state, colorKey, level: 0, flick: 1, timer: rand() * 2, holder, worldBulb: new THREE.Vector3() };
     if (state !== 'broken') {
+      holder.userData.keepFar = true; // ampul sisin ötesinden de parlasın
       const mats = state === 'flicker' ? makeLampMats(colorKey) : this.shared[colorKey];
       if (state === 'flicker') this.ownMats.push(mats);
       lamp.mats = mats;

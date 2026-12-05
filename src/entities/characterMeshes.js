@@ -1541,6 +1541,44 @@ export function createZombieMeshParts(variant, standPivotY = 0.9) {
     }
   }
 
+  // Yırtık ayrıntılar (yalnızca sıradan zombiler): kan lekesi, açıkta kaburgalar, yırtık kol, paçavralar.
+  // Oyunda bu parçalar gövdeyle tek çizim çağrısına birleştirilir (zombieMerge.js).
+  let heightJitter = 1;
+  if (!isSpecial) {
+    const torsoY = 0.94 - standPivotY;
+    if (Math.random() < 0.55) {
+      const stain = new THREE.Mesh(new THREE.BoxGeometry(0.16 + Math.random() * 0.1, 0.12 + Math.random() * 0.1, 0.03), getSharedFlatMat(0x5c1616, 0.9, 0));
+      stain.position.set((Math.random() - 0.5) * 0.2, torsoY + (Math.random() - 0.3) * 0.2, -0.215);
+      stain.rotation.z = (Math.random() - 0.5) * 0.8;
+      pivot.add(stain);
+    }
+    if (Math.random() < 0.16) {
+      const boneMat = getSharedFlatMat(0xd8cfb8, 0.8, 0);
+      for (let r = 0; r < 3; r++) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.2 - r * 0.02, 0.026, 0.03), boneMat);
+        rib.position.set(0.06, torsoY + 0.1 - r * 0.07, -0.222);
+        pivot.add(rib);
+      }
+    }
+    if (Math.random() < 0.3) {
+      // Yırtık kol: omuz kumaşı yok, çıplak omuz
+      const arm = Math.random() < 0.5 ? armL : armR;
+      arm.children[0].material = skinMat;
+    }
+    if (Math.random() < 0.45) {
+      const ragMat = getSharedFlatMat(blendColorHex(shirtHex, 0x1a1a1a, 0.35), 0.9, 0);
+      const n = 2 + Math.floor(Math.random() * 3);
+      for (let r = 0; r < n; r++) {
+        const a = Math.random() * Math.PI * 2;
+        const rag = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16 + Math.random() * 0.08, 3), ragMat);
+        rag.rotation.x = Math.PI;
+        rag.position.set(Math.cos(a) * 0.2, torsoY - 0.33, Math.sin(a) * 0.14);
+        pivot.add(rag);
+      }
+    }
+    heightJitter = 0.93 + Math.random() * 0.14;
+  }
+
   // Apply subtle zombie body build variation without breaking special class proportions
   if (!isSpecial) {
     torso.scale.x *= zBuild.torsoW;
@@ -1549,7 +1587,7 @@ export function createZombieMeshParts(variant, standPivotY = 0.9) {
   }
 
   pivot.add(legL, legR, torso, armL, armR, head);
-  group.scale.set(variant.scale * zBuild.sx, variant.scale * zBuild.sy, variant.scale * zBuild.sx);
+  group.scale.set(variant.scale * zBuild.sx, variant.scale * zBuild.sy * heightJitter, variant.scale * zBuild.sx);
 
   return {
     group,
@@ -1565,7 +1603,7 @@ export function createZombieMeshParts(variant, standPivotY = 0.9) {
     skinMat,
     shirtMat,
     throatMat,
-    buildScale: { x: zBuild.sx, y: zBuild.sy, z: zBuild.sx },
+    buildScale: { x: zBuild.sx, y: zBuild.sy * heightJitter, z: zBuild.sx },
   };
 }
 

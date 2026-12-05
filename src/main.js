@@ -9297,6 +9297,8 @@ class VadiKacisiGame {
     cullOpts.zombies = this.zombies.zombies;
     cullOpts.bridge = this.bridge;
     cullOpts.checkpoints = this.checkpoints;
+    // Sisin ötesi: sis rengine tamamen gömülmüş nesneleri çizme (fırtınada sis yaklaştıkça daha da hafifler)
+    cullOpts.maxDist = this.scene.fog ? this.scene.fog.far + 30 : Infinity;
     if (mirrorFps) {
       cullOpts.mirrorRearZ = this.vehicle.position.z;
       cullWorldByCamera(this.world, this.camera, cullOpts);

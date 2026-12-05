@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ENEMY_CLASSES, FIRE_RING, ZOMBIE_AI } from '../config.js';
 import { createZombieMeshParts } from './characterMeshes.js';
+import { mergeZombieParts } from './zombieMerge.js';
 import { disposeObject3D } from '../utils/dispose.js';
 
 // Tüm zombi varyant ve sınıf tanımları (3 ana taktik sınıf + vadi varyantları)
@@ -152,7 +153,8 @@ export const STAND_PIVOT_Y = 0.9;
 export const LYING_PIVOT_Y = 0.28;
 
 function buildZombieMeshParts(variant) {
-  return createZombieMeshParts(variant, STAND_PIVOT_Y);
+  // Oyun içi zombiler: aynı eklemle hareket eden parçalar tek çizim çağrısında birleştirilir
+  return mergeZombieParts(createZombieMeshParts(variant, STAND_PIVOT_Y));
 }
 
 /**

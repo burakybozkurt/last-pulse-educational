@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { markShared, markSharedMap } from '../utils/dispose.js';
 import { createAbandonedCar } from './roadside.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // Shared low-poly flat-shaded materials faithful to the moodboard palette
 const MAT = markSharedMap({
@@ -379,50 +380,146 @@ export function createDeadFallenTree(length = 6.5, radius = 0.38) {
 }
 
 // 4. Low-Poly Boulder / Cliff Outcrop (Moodboard images 1, 2, 4)
-export function createBoulder(radius = 1.4, purpleTint = false) {
-  const geo = new THREE.DodecahedronGeometry(radius, 0);
+// Yontulmuş kaya: yüz yüz ton farkı, üstte yosun, dipte koyulaşma ve yanında kırık taş parçaları.
+// Tek köşe-renkli geometri (tek çizim çağrısı).
+const _rkA = new THREE.Vector3();
+const _rkB = new THREE.Vector3();
+const _rkC = new THREE.Vector3();
+const _rkN = new THREE.Vector3();
+const _rkCol = new THREE.Color();
+const _rkMoss = new THREE.Color(0x5a8a26);
+const _rkDark = new THREE.Color(0x4b4a52);
+
+function _sculptRock(geo, seed, squashY, floorY) {
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
-    const vx = pos.getX(i);
-    const vy = pos.getY(i);
-    const vz = pos.getZ(i);
-    const n = 0.82 + 0.3 * Math.abs(Math.sin(vx * 3.1 + vz * 2.4));
-    pos.setXYZ(i, vx * n, vy * 0.72, vz * n);
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // Konuma bağlı (tekrarlanan köşelerde aynı) gürültü: çatlak yüzeyler
+    const n = 0.82 + 0.14 * Math.sin(x * 2.7 + seed) * Math.cos(z * 2.2 - seed * 0.6) + 0.09 * Math.sin(y * 3.4 + x * 1.3 + seed * 1.7);
+    pos.setXYZ(i, x * n, Math.max(floorY, y * n * squashY), z * n);
   }
+}
+
+function _paintRock(geo, baseHex, mossy, rand) {
+  const pos = geo.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  geo.computeBoundingBox();
+  const minY = geo.boundingBox.min.y;
+  const spanY = Math.max(0.01, geo.boundingBox.max.y - minY);
+  for (let t = 0; t < pos.count; t += 3) {
+    _rkA.fromBufferAttribute(pos, t);
+    _rkB.fromBufferAttribute(pos, t + 1);
+    _rkC.fromBufferAttribute(pos, t + 2);
+    _rkC.sub(_rkA);
+    _rkN.subVectors(_rkB, _rkA).cross(_rkC).normalize();
+    _rkC.add(_rkA);
+    _rkCol.setHex(baseHex).multiplyScalar(0.76 + rand() * 0.46);
+    if (rand() < 0.12) _rkCol.multiplyScalar(0.62); // çatlak/gölgeli yüz
+    const h = ((_rkA.y + _rkB.y + _rkC.y) / 3 - minY) / spanY;
+    if (mossy && _rkN.y > 0.55 && rand() < 0.62) _rkCol.lerp(_rkMoss, 0.6 + rand() * 0.3);
+    else if (_rkN.y < -0.1 || h < 0.18) _rkCol.lerp(_rkDark, 0.35);
+    _rkCol.multiplyScalar(0.72 + 0.28 * Math.min(1, h * 1.6)); // zemin yakınında koyulaş
+    for (let v = 0; v < 3; v++) {
+      col[(t + v) * 3] = _rkCol.r;
+      col[(t + v) * 3 + 1] = _rkCol.g;
+      col[(t + v) * 3 + 2] = _rkCol.b;
+    }
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+}
+
+export function createBoulder(radius = 1.4, purpleTint = false) {
+  const rand = Math.random;
+  const seed = rand() * 50;
+  const body = new THREE.IcosahedronGeometry(radius, 1); // çokyüzlüler zaten indekssiz
+  body.deleteAttribute('uv');
+  _sculptRock(body, seed, 0.74, -radius * 0.42);
+  const parts = [body];
+  // Dipte 1-2 kırık taş parçası
+  const chips = 1 + Math.floor(rand() * 2);
+  for (let k = 0; k < chips; k++) {
+    const cr = radius * (0.18 + rand() * 0.12);
+    const chip = new THREE.DodecahedronGeometry(cr, 0);
+    chip.deleteAttribute('uv');
+    const a = rand() * Math.PI * 2;
+    chip.scale(1, 0.7, 1);
+    chip.rotateY(rand() * 3);
+    chip.translate(Math.cos(a) * radius * 0.95, -radius * 0.42 + cr * 0.45, Math.sin(a) * radius * 0.95);
+    parts.push(chip);
+  }
+  const geo = parts.length > 1 ? mergeGeometries(parts.map((g) => (g.deleteAttribute('normal'), g)), false) : body;
+  if (parts.length > 1) parts.forEach((g) => g.dispose());
+  _paintRock(geo, purpleTint ? 0x7d7284 : 0x9da0ae, !purpleTint || rand() < 0.4, rand);
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, purpleTint ? MAT.rockPurple : MAT.rockLight);
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, MAT.treeMerged);
   mesh.position.y = radius * 0.42;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
 }
 
+// Kayalık blok: katman katman renk bantları, çatlaklı yüzey ve üstte yosunlu çim örtüsü — tek parça.
 export function createCliffBlock(width = 6, height = 7, depth = 5) {
-  const group = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth, 2, 2, 2), MAT.rockPurple);
-  const pos = body.geometry.attributes.position;
+  const rand = Math.random;
+  const body = new THREE.BoxGeometry(width, height, depth, 3, 4, 3).toNonIndexed();
+  body.deleteAttribute('uv');
+  const pos = body.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const vx = pos.getX(i);
     const vy = pos.getY(i);
     const vz = pos.getZ(i);
     pos.setXYZ(
       i,
-      vx + Math.sin(vy * 0.8 + vz) * 0.45,
+      vx + Math.sin(vy * 0.8 + vz) * 0.45 + Math.sin(vy * 2.3) * 0.12,
       vy,
-      vz + Math.cos(vy * 0.7 + vx) * 0.45
+      vz + Math.cos(vy * 0.7 + vx) * 0.45 + Math.cos(vy * 2.1 + 1) * 0.12
     );
   }
-  body.geometry.computeVertexNormals();
-  body.position.y = height * 0.45;
-  body.receiveShadow = true;
-  group.add(body);
-
-  // Moodboard mossy grass cap on top of cliff rock!
-  const cap = new THREE.Mesh(new THREE.BoxGeometry(width * 0.94, 0.75, depth * 0.94), MAT.rockGrassCap);
-  cap.position.y = height * 0.92;
-  cap.receiveShadow = true;
-  group.add(cap);
-
+  body.translate(0, height * 0.45, 0);
+  const cap = new THREE.BoxGeometry(width * 0.94, 0.75, depth * 0.94, 2, 1, 2).toNonIndexed();
+  cap.deleteAttribute('uv');
+  const cp = cap.attributes.position;
+  for (let i = 0; i < cp.count; i++) {
+    if (cp.getY(i) > 0) cp.setY(i, cp.getY(i) + Math.sin(cp.getX(i) * 1.7 + cp.getZ(i)) * 0.14);
+  }
+  cap.translate(0, height * 0.92, 0);
+  const bodyN = body.attributes.position.count;
+  body.deleteAttribute('normal');
+  cap.deleteAttribute('normal');
+  const geo = mergeGeometries([body, cap], false);
+  body.dispose();
+  cap.dispose();
+  const p = geo.attributes.position;
+  const col = new Float32Array(p.count * 3);
+  const base = new THREE.Color(0x7d7284);
+  const band = new THREE.Color(0x968a8f);
+  const grass = new THREE.Color(0x83ab36);
+  for (let t = 0; t < p.count; t += 3) {
+    const y = (p.getY(t) + p.getY(t + 1) + p.getY(t + 2)) / 3;
+    if (t >= bodyN) {
+      _rkCol.copy(grass).multiplyScalar(0.88 + rand() * 0.22);
+    } else {
+      // Yatay katman bantları + yüz başına ton farkı + dipte koyulaşma
+      const strata = 0.5 + 0.5 * Math.sin(y * 1.9 + Math.sin(y * 0.6) * 1.5);
+      _rkCol.copy(base).lerp(band, strata * 0.6).multiplyScalar(0.84 + rand() * 0.22);
+      _rkCol.multiplyScalar(0.7 + 0.3 * Math.min(1, y / (height * 0.5)));
+    }
+    for (let v = 0; v < 3; v++) {
+      col[(t + v) * 3] = _rkCol.r;
+      col[(t + v) * 3 + 1] = _rkCol.g;
+      col[(t + v) * 3 + 2] = _rkCol.b;
+    }
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  const group = new THREE.Group();
+  const mesh = new THREE.Mesh(geo, MAT.treeMerged);
+  mesh.receiveShadow = true;
+  group.add(mesh);
   return group;
 }
 
