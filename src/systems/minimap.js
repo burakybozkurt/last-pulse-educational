@@ -35,6 +35,7 @@ export class MinimapRadar {
       encounters,
       traders = [],
       checkpoints = [],
+      garages = [],
       petDogs = [],
       luckyHelpers = [],
       pickups,
@@ -347,6 +348,22 @@ export class MinimapRadar {
       if (pt.x < 0 || pt.x > w || pt.y < 0 || pt.y > h) continue;
       ctx.fillStyle = crateColors[p.type] || '#e8a229';
       ctx.fillRect(pt.x - 2, pt.y - 2, 4, 4);
+    }
+
+    // Saha garajları: turuncu kare + "G"
+    for (const g of garages) {
+      const pt = toScreen(g.parkX, g.parkZ);
+      if (pt.x < -10 || pt.x > w + 10 || pt.y < -10 || pt.y > h + 10) continue;
+      ctx.fillStyle = g.visits > 0 ? '#7d8a6a' : '#e08d22';
+      ctx.strokeStyle = '#1e241f';
+      ctx.lineWidth = 2;
+      ctx.fillRect(pt.x - 6, pt.y - 6, 12, 12);
+      ctx.strokeRect(pt.x - 6, pt.y - 6, 12, 12);
+      ctx.fillStyle = '#fff8ec';
+      ctx.font = '900 9px Rubik, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('G', pt.x, pt.y + 0.5);
     }
 
     // Trader Outposts (distinct golden-teal workshop diamonds!)

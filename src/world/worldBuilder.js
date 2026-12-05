@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CHECKPOINT_GATES, WORLD, ENCOUNTERS, TRADER_OUTPOSTS } from '../config.js';
 import { disposeObject3D } from '../utils/dispose.js';
 import { planRuinedCabins, buildRoadsideDressing } from './roadside.js';
+import { planFieldGarages, buildFieldGarage } from './fieldGarage.js';
 import {
   TERRAIN_ZONES,
   RIVER_CONFIG,
@@ -308,6 +309,21 @@ export function buildWorld(scene, options = {}) {
     return false;
   };
 
+  // Saha garajları (kontrol noktalarından hemen önce): arazi pedleri terrain'den önce
+  const garagePlans = planFieldGarages({
+    goalZ,
+    isClearZone,
+    isInWaterFeature,
+    isOnAnyTrail,
+    trailOffsetToWorldX,
+    getTrailHalfWidth,
+    getRoadCenterX,
+    getRawTerrainHeight,
+    registerTerrainPad,
+    computePadTargetY,
+    reserve: roadsideReserve,
+  });
+
   // Yıkık kulübe yerleri: arazi pedleri terrain oluşturulmadan önce kaydedilmeli
   const cabinPlans = planRuinedCabins({
     rand,
@@ -536,6 +552,8 @@ export function buildWorld(scene, options = {}) {
   for (let z = -85; z > WORLD.GOAL_Z + 65; z -= obStep) {
     const obZ = z + (rand() - 0.5) * 16;
     if (isClearZone(getRoadCenterX(obZ), obZ, 12)) continue;
+    // Saha garajı çıkışı temiz kalsın
+    if (garagePlans.some((gp) => obZ < gp.z + 15 && obZ > gp.z - 48)) continue;
     if (streams.some((s) => Math.abs(obZ - s.z) < s.halfSpanZ + 10)) continue;
 
     const halfW = getTrailHalfWidth(obZ);
@@ -743,6 +761,12 @@ export function buildWorld(scene, options = {}) {
     getTerrainHeight,
     getTerrainNormal,
     alignToTerrain,
+  });
+
+  const fieldGarages = garagePlans.map((plan) => {
+    const g = buildFieldGarage(plan, { rand: Math.random, getTerrainHeight, colliders });
+    addToChunk(g.group, plan.z);
+    return g;
   });
 
   // 7. Forest Trees (spread organically across the widened 180m valley floor!)
@@ -1321,6 +1345,7 @@ export function buildWorld(scene, options = {}) {
     extractionZones,
     militaryBase,
     streetLamps: roadside.lamps,
+    fieldGarages,
     goalPos: new THREE.Vector3(goalX, goalY, goalZ),
   };
 }

@@ -58,6 +58,8 @@ import { WeatherSystem } from './systems/weather.js';
 import { HordeWall } from './entities/hordeWall.js';
 import { Tutorial, isTutorialDone } from './systems/tutorial.js';
 import { createSupplyPickup } from './world/props.js';
+import { updateFieldGarages } from './world/fieldGarage.js';
+import { FieldGaragePanel } from './ui/fieldGaragePanel.js';
 import { AmbientAudio } from './systems/ambientAudio.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
@@ -238,6 +240,13 @@ class VadiKacisiGame {
     });
     this._tutorialPending = false;
     this._forceTutorial = false;
+    this.activeFieldGarage = null;
+    this.fieldGaragePanel = new FieldGaragePanel({
+      onClose: () => this.closeFieldGarage(),
+      onSwap: (id) => this._fieldGarageSwap(id),
+      onUpgrade: (id) => this._fieldGarageUpgrade(id),
+      onService: (id) => this._fieldGarageService(id),
+    });
     this._hudSkillCards = [];
     this._renderedSkillMode = null;
     this.cabinTab = 'base';
@@ -850,6 +859,13 @@ class VadiKacisiGame {
       }
       if (this.state === 'luckyHelper' && e.code === 'Escape') {
         this.closeLuckyHelperModal();
+        return;
+      }
+      if (this.state === 'fieldGarage') {
+        if (e.code === 'Escape' || e.code === 'KeyF' || e.code === 'Enter') this.closeFieldGarage();
+        else if (e.code === 'Digit1') this.fieldGaragePanel.setTab('cars');
+        else if (e.code === 'Digit2') this.fieldGaragePanel.setTab('mods');
+        else if (e.code === 'Digit3') this.fieldGaragePanel.setTab('service');
         return;
       }
       if ((this.state === 'playing' || this.state === 'paused') && (e.code === 'KeyP' || e.code === 'Escape')) {
@@ -1977,6 +1993,7 @@ class VadiKacisiGame {
     this._clearInput();
     this._clearHudFx();
     this.tutorial?.abort();
+    this.fieldGaragePanel?.hide();
     this.state = 'title';
     this.fpLook?.sync();
     this.ui.hud.classList.add('hidden');
@@ -3438,6 +3455,9 @@ class VadiKacisiGame {
     // Bölüm başında sürüyü gösteren kısa kamera dönüşü (ilk oynanabilir karede başlar)
     this._hordeRevealPending = true;
     this._hordeRevealT = -1;
+    this._borrowedModels = new Set();
+    this.activeFieldGarage = null;
+    this.fieldGaragePanel?.hide();
     this.tutorial?.abort();
     this._tutorialPending =
       (levelConfig?.order ?? 1) === 1 && !this._demoMode && (this._forceTutorial || !isTutorialDone());
@@ -4603,6 +4623,13 @@ class VadiKacisiGame {
     }
 
     const focusPos = this.inVehicle ? this.vehicle.position : this.player.position;
+
+    // 1b. Saha Garajı (kontrol noktası önü)
+    const fGarage = this._findNearbyFieldGarage(focusPos);
+    if (fGarage) {
+      this.openFieldGarage(fGarage);
+      return;
+    }
 
     // 2. Safe Extraction Pad (only way to return to Base mid-route with collected loot!)
     const extZone = this._findNearbyExtractionZone(focusPos);
@@ -7304,8 +7331,11 @@ class VadiKacisiGame {
     // Mode-Aware 4-Slot Skill Bar live state
     this._updateSkillBarState(carDist);
 
+    const nearGarage = this._findNearbyFieldGarage(focusPos);
     let promptHtml = '';
-    if (!this.inVehicle && this.extinguishAnim) {
+    if (nearGarage && !this.extinguishAnim && !this.repairAnim) {
+      promptHtml = `${icon('wrench', 16)}<span>SAHA GARAJI — [F] Araç Değiştir · Geliştir · Tamir</span>`;
+    } else if (!this.inVehicle && this.extinguishAnim) {
       const pct = Math.round((this.extinguishAnim.t / this.extinguishAnim.duration) * 100);
       promptHtml = `${icon('extinguisher', 16)}<span>Yangın Söndürülüyor... %${pct}</span>`;
     } else if (!this.inVehicle && this.repairAnim) {
@@ -7364,6 +7394,11 @@ class VadiKacisiGame {
 
     // Oyun ve Üs haritasında imleç kilidi / gizleme senkronizasyonu
     this.fpLook.sync();
+
+    if (this.state === 'fieldGarage') {
+      this._updateFieldGarageScene(dt);
+      return;
+    }
 
     if (this.state === 'garage') {
       this.sound.updateEngine(0, false, false);
@@ -7484,7 +7519,11 @@ class VadiKacisiGame {
       }
       this.weather?.update(dt, focusPos, this.camera);
       const zone = this._updateZoneAtmosphere(dt, focusPos.z);
-      this.world?.streetLamps?.update(dt, focusPos, this.effectiveDarkness ?? 0);
+      if (this.world?.fieldGarages) {
+      updateFieldGarages(this.world.fieldGarages, this.elapsedTime, focusPos);
+      this._announceFieldGarages(focusPos);
+    }
+    this.world?.streetLamps?.update(dt, focusPos, this.effectiveDarkness ?? 0);
 
       if (this.doorAnim) {
         this.doorAnim.t += dt;
@@ -8499,6 +8538,7 @@ class VadiKacisiGame {
         encounters: this.survivors.encounters,
         traders: this.traders ? this.traders.outposts : [],
         checkpoints: this.checkpoints ? this.checkpoints.gates : [],
+        garages: this.world.fieldGarages || [],
         petDogs: this.petDogs ? this.petDogs.strays : [],
         luckyHelpers: this.luckyHelpers ? this.luckyHelpers.helpers : [],
         pickups: this.world.pickups,
@@ -8656,6 +8696,317 @@ class VadiKacisiGame {
     }
     this._timeScale = scale;
     return scale;
+  }
+
+  // ───────────── Saha Garajı (kontrol noktası önü) ─────────────
+  _findNearbyFieldGarage(pos) {
+    const gs = this.world?.fieldGarages;
+    if (!gs || this.state !== 'playing') return null;
+    for (const g of gs) {
+      if (Math.abs(pos.z - g.parkZ) > 7) continue;
+      if (Math.hypot(pos.x - g.parkX, pos.z - g.parkZ) < 5.4) return g;
+    }
+    return null;
+  }
+
+  _announceFieldGarages(focusPos) {
+    if (this.state !== 'playing') return;
+    for (const g of this.world.fieldGarages) {
+      if (g.announced) continue;
+      const ahead = focusPos.z - g.parkZ;
+      if (ahead > 0 && ahead < 140) {
+        g.announced = true;
+        this.showToast('İleride SAHA GARAJI! Turuncu halkada dur, [F] ile araç değiştir ve geliştir.', 'garage');
+      }
+    }
+  }
+
+  openFieldGarage(g) {
+    if (this.state !== 'playing' || !g) return;
+    const vd = Math.hypot(this.vehicle.position.x - g.parkX, this.vehicle.position.z - g.parkZ);
+    if (vd > 9) {
+      this.showToast('Aracını garajın önündeki turuncu halkaya getir.', 'garage');
+      return;
+    }
+    if (this.inVehicle && Math.abs(this.vehicle.speed) > 8) {
+      this.showToast('Garaja girmek için yavaşla!', 'garage');
+      return;
+    }
+    if (this.doorAnim) return;
+    this.sound.unlock();
+    this._clearInput();
+    // Kaputa yapışan sıçrayanları garaj ekibi indirir
+    for (const z of this.zombies.zombies) {
+      if (z.state === 'latched') this.zombies._throwOffLatched(z, this.vehicle, this.zombies._currentCallbacks || {}, true);
+    }
+    this.state = 'fieldGarage';
+    this.activeFieldGarage = g;
+    g.visits++;
+    this.vehicle.speed = 0;
+    this.vehicle.nitroActive = false;
+    this.sound.updateEngine(0, false, false);
+    this.sound.setBgmDuck(true);
+    this.sound.playGarageInstall();
+    this._fgCamT = 0;
+    this._fgCamFrom = this.camera.position.clone();
+    this.ui.hud.classList.add('hidden');
+    this._setContextPrompt('');
+    this.vehicle.setDriverVisible(true);
+    this.fieldGaragePanel.show(this._buildFieldGarageData());
+    this.tutorial?.notify('garage');
+  }
+
+  closeFieldGarage() {
+    if (this.state !== 'fieldGarage') return;
+    this.fieldGaragePanel.hide();
+    this.activeFieldGarage = null;
+    this.ui.hud.classList.remove('hidden');
+    this.sound.setBgmDuck(false);
+    this.vehicle.setDriverVisible(this.inVehicle && this.cameraRig.mode !== 'fp');
+    this.cameraRig.initialized = false;
+    this._clearInput();
+    this.state = 'playing';
+    this._updateHUD(this.inVehicle ? this.vehicle.position : this.player.position);
+    this.showToast('Garajdan çıktın — sürü yaklaşıyor, bas gaza!', 'car');
+  }
+
+  _updateFieldGarageScene(dt) {
+    this.sound.updateEngine(0, false, false);
+    this._hideWorldPrompts();
+    const g = this.activeFieldGarage;
+    if (!g) return;
+    this._fgCamT = (this._fgCamT || 0) + dt;
+    const v = this.vehicle.position;
+    // Aracın etrafında yavaş dönen vitrin kamerası; garaj binası arka planda
+    const toGarage = Math.atan2(g.x - v.x, g.z - v.z);
+    // Kamera garajın karşı tarafında; araç ekranın sol yarısına oturur (panel sağda)
+    const ang = toGarage + Math.PI + 0.55 + Math.sin(this._fgCamT * 0.22) * 0.35;
+    const eye = this._fgEye || (this._fgEye = new THREE.Vector3());
+    eye.set(v.x + Math.sin(ang) * 9.4, v.y + 3.6, v.z + Math.cos(ang) * 9.4);
+    const k = 1 - Math.exp(-dt * 3.2);
+    this.camera.position.lerp(eye, this._fgCamT < 0.05 ? 0.25 : k);
+    const look = this._fgLook || (this._fgLook = new THREE.Vector3());
+    const fx = v.x - this.camera.position.x;
+    const fz = v.z - this.camera.position.z;
+    const fl = Math.hypot(fx, fz) || 1;
+    look.set(v.x - (fz / fl) * 3.4, v.y + 1.2, v.z + (fx / fl) * 3.4);
+    this.camera.lookAt(look);
+    const focusPos = this.vehicle.position;
+    this.weather?.update(dt, focusPos, this.camera);
+    this.world?.streetLamps?.update(dt, focusPos, this.effectiveDarkness ?? 0);
+    updateFieldGarages(this.world.fieldGarages, this.elapsedTime, focusPos);
+    this.particles.update(dt);
+  }
+
+  _fieldBorrowCost(modelId) {
+    const idx = VEHICLE_MODELS.findIndex((m) => m.id === modelId);
+    return [{}, { parts: 1 }, { parts: 2 }, { parts: 2, scrap: 1 }, { parts: 3, scrap: 1 }][idx] || { parts: 3 };
+  }
+
+  _fieldUpgradeCost(u) {
+    const c = { ...this._getEffectiveUpgradeCost(u) };
+    if (c.parts) c.parts = Math.max(1, c.parts - 1); // garaj indirimi
+    return c;
+  }
+
+  _buildFieldGarageData() {
+    const save = this.saveManager.state;
+    const v = this.vehicle;
+    const g = this.activeFieldGarage;
+    const pax = this.passengers.length;
+    this._borrowedModels = this._borrowedModels || new Set();
+    const vehicles = VEHICLE_MODELS.map((m) => {
+      const owned = getVehicleUnlockStatus(m.id, save).unlocked || this._borrowedModels.has(m.id);
+      const state = m.id === v.modelId ? 'current' : owned ? 'owned' : 'borrow';
+      const cost = state === 'borrow' ? this._fieldBorrowCost(m.id) : {};
+      let reason = '';
+      if (state !== 'current') {
+        if (m.maxSeats < pax) reason = `${pax} YOLCU SIĞMAZ`;
+        else if (state === 'borrow' && !this._canAffordCost(cost)) reason = 'EKSİK';
+      }
+      return {
+        id: m.id,
+        name: m.name,
+        desc: m.desc,
+        seats: m.maxSeats,
+        hull: m.maxHull,
+        speedKmh: Math.round(m.maxSpeed * 3.1),
+        state,
+        cost,
+        reason,
+      };
+    });
+    const upgrades = VEHICLE_UPGRADES.map((u) => {
+      const owned = this.ownedUpgrades.has(u.id);
+      const on = owned && !!v.upgrades[u.id];
+      const cost = owned ? {} : this._fieldUpgradeCost(u);
+      return {
+        id: u.id,
+        name: u.name,
+        desc: u.desc,
+        icon: u.icon,
+        badge: u.badge,
+        state: on ? 'on' : owned ? 'off' : 'buy',
+        cost,
+        affordable: owned || this._canAffordCost(cost),
+      };
+    });
+    const hullMissing = v.maxHull - v.hull;
+    const partsDamaged = v.getAllPartStatus().some((p) => p.hp < 100);
+    const maxHp = this.player.maxHealth || PLAYER.MAX_HEALTH;
+    const services = [
+      {
+        id: 'free',
+        icon: 'wrench',
+        title: 'Hızlı Bakım (Bu garajda 1 kez ücretsiz)',
+        desc: 'Gövdeye +%45 onarım, nitro deposu full. Garaj ekibinin hediyesi.',
+        cost: {},
+        highlight: !g.freeServiceUsed,
+        reason: g.freeServiceUsed ? 'KULLANILDI' : '',
+      },
+      {
+        id: 'repair',
+        icon: 'scrap',
+        title: 'Tam Tamir',
+        desc: 'Gövdeyi tamamen onarır, kopan/eğilen parçaları ve geliştirmeleri yeniler.',
+        cost: { scrap: 1 },
+        reason: hullMissing < 1 && !partsDamaged ? 'GEREK YOK' : this._canAffordCost({ scrap: 1 }) ? '' : 'EKSİK',
+      },
+      {
+        id: 'battery',
+        icon: 'battery',
+        title: 'Batarya Şarjı',
+        desc: 'Enerjiyi %100’e doldurur (farlar, korna, yetenekler).',
+        cost: { parts: 1 },
+        reason: v.battery >= v.maxBattery - 1 ? 'DOLU' : this._canAffordCost({ parts: 1 }) ? '' : 'EKSİK',
+      },
+      {
+        id: 'nitro',
+        icon: 'nitro',
+        title: 'Nitro Tüpü',
+        desc: 'Nitro deposunu tamamen doldurur.',
+        cost: { parts: 1 },
+        reason: v.nitro >= VEHICLE.MAX_NITRO - 1 ? 'DOLU' : this._canAffordCost({ parts: 1 }) ? '' : 'EKSİK',
+      },
+      {
+        id: 'heal',
+        icon: 'medkit',
+        title: 'İlk Yardım',
+        desc: 'Sürücünün sağlığını tamamen yeniler.',
+        cost: { medkit: 1 },
+        reason: this.player.health >= maxHp - 1 ? 'SAĞLIKLI' : this._canAffordCost({ medkit: 1 }) ? '' : 'EKSİK',
+      },
+    ];
+    return {
+      inventory: this.inventory,
+      status: {
+        name: v.spec.name,
+        seats: v.spec.maxSeats,
+        passengers: pax,
+        hull: v.hull,
+        maxHull: v.maxHull,
+        battery: v.battery,
+        maxBattery: v.maxBattery,
+        nitro: v.nitro,
+        maxNitro: VEHICLE.MAX_NITRO,
+      },
+      vehicles,
+      upgrades,
+      services,
+    };
+  }
+
+  _refreshFieldGarage() {
+    if (this.state === 'fieldGarage') this.fieldGaragePanel.render(this._buildFieldGarageData());
+  }
+
+  _fieldGarageSwap(modelId) {
+    if (this.state !== 'fieldGarage') return;
+    const m = VEHICLE_MODELS.find((x) => x.id === modelId);
+    if (!m || m.id === this.vehicle.modelId) return;
+    if (m.maxSeats < this.passengers.length) return;
+    const save = this.saveManager.state;
+    const owned = getVehicleUnlockStatus(m.id, save).unlocked || this._borrowedModels?.has(m.id);
+    if (!owned) {
+      const cost = this._fieldBorrowCost(m.id);
+      if (!this._canAffordCost(cost)) return;
+      this._spendCost(cost);
+      this._borrowedModels.add(m.id);
+    }
+    const bonuses = getBaseStage(save.baseLevel).functionalBonuses || {};
+    this.vehicle.setVehicleModel(m.id, true);
+    this.vehicle.maxHull += bonuses.hullBonus || 0;
+    this.vehicle.maxBattery += bonuses.batteryBonus || 0;
+    this.vehicle.setDriverVisible(true);
+    this.selectedModelId = m.id;
+    this.sound.playGarageInstall();
+    this.sound.playEngineStartRoar?.();
+    this.particles.spawnBurst(this.vehicle.position, 0xfbbf24, 22);
+    this.cameraRig.shake?.(0.18, 0.3);
+    this.decisionLog.push(`Saha Garajında araç değiştirildi: ${m.name}.`);
+    this.showToast(`${m.name} hazır! ${owned ? '' : '(Bu sefer için ödünç)'}`, 'car');
+    this._refreshFieldGarage();
+  }
+
+  _fieldGarageUpgrade(id) {
+    if (this.state !== 'fieldGarage') return;
+    const u = VEHICLE_UPGRADES.find((x) => x.id === id);
+    if (!u) return;
+    if (this.ownedUpgrades.has(id)) {
+      const on = !this.vehicle.upgrades[id];
+      this.vehicle.setUpgrades({ [id]: on });
+      this.selectedUpgrades[id] = on;
+      this.sound.playGarageInstall();
+      if (on) this.particles.spawnBurst(this.vehicle.position, 0x38bdf8, 12);
+    } else {
+      const cost = this._fieldUpgradeCost(u);
+      if (!this._canAffordCost(cost)) return;
+      this._spendCost(cost);
+      this.ownedUpgrades.add(id);
+      this.selectedUpgrades[id] = true;
+      this.vehicle.setUpgrades({ [id]: true });
+      this.sound.playTradeBuy();
+      this.particles.spawnBurst(this.vehicle.position, 0xfbbf24, 18);
+      this.decisionLog.push(`Saha Garajında ${u.name} takıldı.`);
+      this.showToast(`${u.name} takıldı!`, u.icon);
+    }
+    this.vehicle.setDriverVisible(true);
+    this._refreshFieldGarage();
+  }
+
+  _fieldGarageService(id) {
+    if (this.state !== 'fieldGarage') return;
+    const v = this.vehicle;
+    const g = this.activeFieldGarage;
+    const pay = (cost) => {
+      if (!this._canAffordCost(cost)) return false;
+      this._spendCost(cost);
+      return true;
+    };
+    if (id === 'free') {
+      if (g.freeServiceUsed) return;
+      g.freeServiceUsed = true;
+      v.repair(v.maxHull * 0.45);
+      v.addNitro(VEHICLE.MAX_NITRO);
+    } else if (id === 'repair') {
+      if (!pay({ scrap: 1 })) return;
+      v.resetAllParts();
+      this._clearDetachedParts();
+    } else if (id === 'battery') {
+      if (!pay({ parts: 1 })) return;
+      v.battery = v.maxBattery;
+    } else if (id === 'nitro') {
+      if (!pay({ parts: 1 })) return;
+      v.addNitro(VEHICLE.MAX_NITRO);
+    } else if (id === 'heal') {
+      if (!pay({ medkit: 1 })) return;
+      this.player.health = this.player.maxHealth || PLAYER.MAX_HEALTH;
+    } else return;
+    this.sound.playWrenchTurn?.();
+    this.sound.playGarageInstall();
+    this.particles.spawnBurst(v.position, 0x4ade80, 14);
+    v.setDriverVisible(true);
+    this._refreshFieldGarage();
   }
 
   // Öğretici: aracın önüne yol üstünde 3 zombi koy

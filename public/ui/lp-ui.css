@@ -1639,3 +1639,101 @@ body {
 .lp-tut.is-done .lp-tut__bar i { background: var(--lp-grass); }
 .lp-tut.is-done .lp-tut__check { animation: lpTutCheck 0.45s cubic-bezier(.2,1.6,.4,1) forwards; }
 @keyframes lpTutCheck { from { transform: scale(0) rotate(-30deg); } to { transform: scale(1) rotate(0); } }
+
+/* --------------------------------------------------------------------------
+   Saha Garajı paneli (sefer ortası)
+   -------------------------------------------------------------------------- */
+.fg-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 24px 28px;
+  background: linear-gradient(90deg, rgba(10, 12, 10, 0) 30%, rgba(10, 12, 10, 0.55) 100%);
+  font-family: Rubik, sans-serif;
+}
+.fg-overlay.hidden { display: none; }
+.fg-panel {
+  width: min(560px, 94vw);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  background: var(--lp-paper);
+  color: var(--lp-ink);
+  border: 3px solid var(--lp-ink);
+  border-radius: 14px;
+  box-shadow: 0 6px 0 var(--lp-ink), 0 20px 50px rgba(0, 0, 0, 0.45);
+  padding: 14px 16px 12px;
+  animation: fgIn 0.32s cubic-bezier(.2,1.3,.4,1);
+}
+@keyframes fgIn { from { transform: translateX(40px); opacity: 0; } to { transform: none; opacity: 1; } }
+.fg-head { display: flex; gap: 12px; align-items: flex-start; }
+.fg-title-wrap { flex: 1; min-width: 0; }
+.fg-tag {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: var(--lp-ink); color: var(--lp-yellow);
+  border-radius: 5px; font-size: 10px; font-weight: 900; letter-spacing: 0.12em; padding: 2px 7px;
+}
+.fg-title { font-family: 'Lilita One', Rubik, sans-serif; font-size: 30px; margin: 2px 0 0; color: var(--lp-ochre-deep); line-height: 1; }
+.fg-sub { margin: 3px 0 0; font-size: 12px; font-weight: 700; color: var(--lp-ink-soft); }
+.fg-wallet { display: grid; grid-template-columns: repeat(2, auto); gap: 4px; }
+.fg-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: #fff; border: 2px solid var(--lp-ink); border-radius: 6px;
+  padding: 2px 7px; font-size: 12px;
+}
+.fg-status {
+  margin-top: 10px; padding: 8px 10px; background: var(--lp-paper-2);
+  border: 2px solid var(--lp-ink); border-radius: 9px; display: grid; gap: 4px;
+}
+.fg-car-name { display: flex; align-items: center; gap: 6px; font-weight: 900; font-size: 14px; }
+.fg-car-name small { margin-left: auto; font-size: 11px; color: var(--lp-ink-soft); }
+.fg-bar { display: grid; grid-template-columns: 52px 1fr 64px; align-items: center; gap: 8px; font-size: 10px; font-weight: 900; }
+.fg-bar i { height: 8px; border: 2px solid var(--lp-ink); border-radius: 5px; background: #fff; overflow: hidden; }
+.fg-bar b { display: block; height: 100%; transition: width 0.35s; }
+.fg-bar em { font-style: normal; text-align: right; }
+.fg-tabs { display: flex; gap: 6px; margin: 10px 0 8px; }
+.fg-tabs button {
+  flex: 1; font: 900 12px Rubik, sans-serif; letter-spacing: 0.06em;
+  padding: 7px 0; border: 2.5px solid var(--lp-ink); border-radius: 8px;
+  background: #fff; color: var(--lp-ink); cursor: pointer; box-shadow: 0 3px 0 var(--lp-ink);
+}
+.fg-tabs button.is-on { background: var(--lp-ochre); color: #fff; }
+.fg-list { overflow-y: auto; display: grid; gap: 7px; padding: 2px 4px 6px 0; min-height: 120px; }
+.fg-item {
+  display: flex; align-items: center; gap: 10px;
+  background: #fff; border: 2px solid var(--lp-ink); border-radius: 10px; padding: 8px 10px;
+}
+.fg-item.is-current { background: #eef7e4; border-color: #3f7d1f; }
+.fg-item.is-free { background: #fff6dc; border-color: var(--lp-ochre-deep); }
+.fg-ico { flex: 0 0 auto; width: 34px; height: 34px; border-radius: 8px; background: var(--lp-paper-2); border: 2px solid var(--lp-ink); display: flex; align-items: center; justify-content: center; }
+.fg-item-main { flex: 1; min-width: 0; }
+.fg-item-name { font-weight: 900; font-size: 13.5px; }
+.fg-item-name small { font-weight: 700; color: var(--lp-teal); }
+.fg-item-desc { font-size: 11.5px; font-weight: 600; color: var(--lp-ink-soft); line-height: 1.35; margin-top: 2px; }
+.fg-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.fg-chip { display: inline-block; font-size: 9.5px; font-weight: 900; letter-spacing: 0.04em; padding: 1px 5px; border-radius: 4px; background: var(--lp-paper-2); border: 1.5px solid var(--lp-ink-soft); }
+.fg-item-side { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: 0 0 auto; }
+.fg-item-side button, .fg-go {
+  font: 900 11.5px Rubik, sans-serif; letter-spacing: 0.05em;
+  padding: 6px 12px; border: 2.5px solid var(--lp-ink); border-radius: 7px;
+  background: var(--lp-teal); color: #fff; cursor: pointer; box-shadow: 0 3px 0 var(--lp-ink);
+  min-width: 92px;
+}
+.fg-item-side button.ghost { background: #fff; color: var(--lp-ink); }
+.fg-item-side button:disabled { background: #cfc8bb; color: #6b675f; cursor: not-allowed; box-shadow: none; }
+.fg-item-side button:not(:disabled):active, .fg-go:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--lp-ink); }
+.fg-cost-row { display: flex; gap: 3px; }
+.fg-cost { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; font-weight: 900; padding: 1px 5px; border-radius: 5px; border: 1.5px solid currentColor; }
+.fg-cost.ok { color: #2f6d1a; }
+.fg-cost.no { color: var(--lp-alert); }
+.fg-cost.free { color: var(--lp-ochre-deep); }
+.fg-badge { font-size: 10px; font-weight: 900; letter-spacing: 0.08em; padding: 2px 6px; border-radius: 5px; background: #3f7d1f; color: #fff; }
+.fg-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 2px dashed rgba(30, 36, 31, 0.25); }
+.fg-hint { font-size: 11px; font-weight: 800; color: var(--lp-ink-soft); }
+.fg-go { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; background: var(--lp-ochre); font-size: 14px; padding: 9px 18px; }
+@media (max-width: 760px) {
+  .fg-overlay { justify-content: center; padding: 10px; background: rgba(10, 12, 10, 0.45); }
+}
