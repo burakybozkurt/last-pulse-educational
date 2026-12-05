@@ -1514,3 +1514,28 @@ body {
     animation: none !important;
   }
 }
+
+/* --- HUD düzeni düzeltmesi: üst sağ grup ile merkez pusula çakışmasın --- */
+.hud .level-plate { display: none; }
+@media (max-width: 1500px) {
+  .lp-hud-compass-wrap { top: 68px; }
+}
+
+/* --- Canlı nabız: süreler JS'ten (--beat, --ecg) gelir; renk gerilime göre --- */
+.lp-ecg-strip .lp-ecg-strip__heart { animation-duration: var(--beat, 1.05s); }
+.lp-ecg-strip .lp-ecg-strip__line { animation-duration: var(--ecg, 2s); }
+.lp-ecg-strip.is-danger .lp-ecg-strip__heart { animation-duration: var(--beat, 0.45s); }
+.lp-ecg-strip.is-danger .lp-ecg-strip__line { animation-duration: var(--ecg, 0.85s); }
+.lp-ecg-strip.is-warn .lp-ecg-strip__line { stroke: #f5c056; }
+.lp-ecg-strip.is-warn .lp-ecg-strip__bpm { color: #f5c056; }
+
+/* --- Canlı pusula: işaretler JS ile yönelime göre konumlanır --- */
+.lp-compass__ticks.is-live { display: block; }
+.lp-compass__ticks.is-live > span {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  transition: none;
+}
+.lp-compass__mark { transition: left 0.08s linear; }
+.lp-compass__mark.is-behind { background: #d64c3b; }

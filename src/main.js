@@ -51,6 +51,7 @@ import { ParticleSystem } from './systems/particles.js';
 import { TireTrackManager } from './systems/tireTracks.js';
 import { CameraRig } from './systems/cameraRig.js';
 import { FpMouseLook } from './systems/fpMouseLook.js';
+import { OcclusionClearer } from './systems/occlusionClear.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
 import { IntroCinematic } from './systems/introCinematic.js';
@@ -175,6 +176,7 @@ class VadiKacisiGame {
     });
 
     this.radar = new MinimapRadar(document.getElementById('minimap'));
+    this.occluder = new OcclusionClearer();
 
     // Pointer aim tracking for bottle throws on foot
     this._raycaster = new THREE.Raycaster();
@@ -2986,6 +2988,7 @@ class VadiKacisiGame {
   }
 
   closeGarage() {
+    this.occluder?.restoreAll();
     this.garageCockpitPreview = false;
     this.garageWideView = false;
     this.ui.garageOverlay.classList.add('hidden');
@@ -3342,10 +3345,12 @@ class VadiKacisiGame {
     this.level = Math.max(1, Math.floor(levelConfig?.order || 1));
     this.levelSeed = levelConfig?.seed !== undefined ? levelConfig.seed : Math.floor(Math.random() * 0x7fffffff);
 
+    const diffCfg = this.difficultyConfig || getDifficultyConfig(this.difficultyId);
     const buildOpts = {
       ...(levelConfig || {}),
       level: this.level,
       seed: this.levelSeed,
+      zombieDensityMult: (levelConfig?.zombieDensityMult ?? 1.0) * (diffCfg.zombieDensityMult ?? 1.0),
     };
 
     this.world = buildWorld(this.scene, buildOpts);
@@ -3417,6 +3422,8 @@ class VadiKacisiGame {
     this._exitDialogueFocus(false);
     this.hordeZ = HORDE.START_Z;
     this.runTime = 0;
+    this._ejectGraceTimer = 0;
+    this._carSiegeBudget = 14;
     this.zombieVoiceTimer = 1.8;
     this.waterfallMistTimer = 0;
     this._propWarnCooldown = 0;
@@ -3444,6 +3451,7 @@ class VadiKacisiGame {
     };
     this.runLoot = createEmptyMaterials();
     this.decisionLog = [];
+    this._applyDifficultyToRun({ fresh: true });
     this.cameraRig.initialized = false;
     if (this.ui.helperModal) this.ui.helperModal.classList.add('hidden');
     if (this.ui.crewChatModal) this.ui.crewChatModal.classList.add('hidden');
@@ -3451,6 +3459,133 @@ class VadiKacisiGame {
     if (this.ui.npcChatterBox) this.ui.npcChatterBox.classList.add('hidden');
     if (this.ui.npcSubtitleBar) this.ui.npcSubtitleBar.classList.add('hidden');
     if (this.ui.btnRespawnCheckpoint) this.ui.btnRespawnCheckpoint.classList.add('hidden');
+  }
+
+  // Canlı pusula (yönelime göre kayan B/K/D/G şeridi + hedef işareti) ve "Last Pulse" nabız monitörü.
+  // this.tension (0..1) sürü mesafesi, yakın zombiler ve can durumundan türetilir; ses ve ekran
+  // efektleri de bu değeri okur.
+  _updateCompassAndPulse(focusPos, distToGoal, hordeGap, goalTargetZ) {
+    const now = performance.now();
+    const dt = Math.min(0.1, Math.max(0, (now - (this._pulseLastT || now)) / 1000));
+    this._pulseLastT = now;
+
+    // --- Pusula ---
+    if (this.ui.lpGoalDist) {
+      const txt = `${distToGoal}m`;
+      if (this.ui.lpGoalDist.textContent !== txt) this.ui.lpGoalDist.textContent = txt;
+    }
+    if (this.ui.lpCompassZone && this._lastCompassZone !== this.currentZoneName) {
+      this._lastCompassZone = this.currentZoneName;
+      this.ui.lpCompassZone.textContent = 'TAHLİYE TEPESİ';
+    }
+    const yaw = this.inVehicle ? this.vehicle.yaw : this.player.yaw;
+    const headingDeg = THREE.MathUtils.radToDeg(-yaw);
+    const wrap = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+    const FIELD = 100; // pusula şeridi ±100° gösterir
+    if (!this._compassTicks) {
+      const ticksEl = this.ui.lpCompassMark?.parentElement?.querySelector('.lp-compass__ticks');
+      if (ticksEl) {
+        ticksEl.classList.add('is-live');
+        const spans = Array.from(ticksEl.children);
+        const angles = [270, 315, 0, 45, 90, 135, 180]; // B · K · D · G
+        this._compassTicks = spans.map((el, i) => ({ el, ang: angles[i] ?? 0, lastLeft: '' }));
+      } else {
+        this._compassTicks = [];
+      }
+    }
+    for (const t of this._compassTicks) {
+      const rel = wrap(t.ang - headingDeg);
+      const visible = Math.abs(rel) <= FIELD - 6;
+      const left = visible ? `${(50 + (rel / FIELD) * 50).toFixed(1)}%` : '-20%';
+      if (left !== t.lastLeft) {
+        t.el.style.left = left;
+        t.lastLeft = left;
+      }
+    }
+    if (this.ui.lpCompassMark) {
+      const gx = getRoadCenterX(goalTargetZ);
+      const goalBearing = THREE.MathUtils.radToDeg(Math.atan2(gx - focusPos.x, -(goalTargetZ - focusPos.z)));
+      const rel = wrap(goalBearing - headingDeg);
+      const clamped = THREE.MathUtils.clamp(rel, -FIELD + 4, FIELD - 4);
+      this.ui.lpCompassMark.style.left = `${(50 + (clamped / FIELD) * 50).toFixed(1)}%`;
+      this.ui.lpCompassMark.classList.toggle('is-behind', Math.abs(rel) > FIELD - 4);
+    }
+
+    // --- Gerilim & Nabız ---
+    let nearDist = 99;
+    const zs = this.zombies?.zombies || [];
+    for (let i = 0; i < zs.length; i++) {
+      const z = zs[i];
+      if (z.state !== 'chase' && z.state !== 'search' && z.state !== 'howl' && z.state !== 'flame') continue;
+      const d = Math.hypot(z.pos.x - focusPos.x, z.pos.z - focusPos.z);
+      if (d < nearDist) nearDist = d;
+    }
+    const s01 = (e0, e1, x) => {
+      const t = THREE.MathUtils.clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const hordeT = 1 - s01(18, 95, hordeGap);
+    const nearT = 1 - s01(4, 22, nearDist);
+    const hpRatio = this.inVehicle
+      ? this.vehicle.hull / Math.max(1, this.vehicle.maxHull)
+      : this.player.health / Math.max(1, this.player.maxHealth || PLAYER.MAX_HEALTH);
+    const lowT = 1 - s01(0.15, 0.6, hpRatio);
+    const effMax = this.vehicle.getEffectiveStats?.().maxSpeed || 25;
+    const speedT = this.inVehicle ? THREE.MathUtils.clamp(Math.abs(this.vehicle.speed) / effMax, 0, 1) : 0;
+    const target = THREE.MathUtils.clamp(
+      Math.max(hordeT * 0.85, nearT * 0.8, lowT * (this.inVehicle ? 0.7 : 1.0)) + speedT * 0.15,
+      0,
+      1
+    );
+    const k = target > (this.tension || 0) ? 2.2 : 0.6; // hızlı yüksel, yavaş sakinleş
+    this.tension = THREE.MathUtils.lerp(this.tension || 0, target, 1 - Math.exp(-k * dt));
+    this.lowHealth = this.inVehicle ? 0 : lowT;
+
+    const bpm = Math.round((66 + this.tension * 96) / 3) * 3;
+    if (bpm !== this._lastBpm) {
+      this._lastBpm = bpm;
+      if (this.ui.lpBpm) this.ui.lpBpm.textContent = `${bpm}`;
+      const strip = this.ui.lpBpm?.closest('.lp-ecg-strip');
+      if (strip) {
+        strip.style.setProperty('--beat', `${(60 / bpm).toFixed(3)}s`);
+        strip.style.setProperty('--ecg', `${(120 / bpm).toFixed(3)}s`);
+        strip.classList.toggle('is-danger', bpm >= 130);
+        strip.classList.toggle('is-warn', bpm >= 100 && bpm < 130);
+      }
+    }
+  }
+
+  // Zorluk ön ayarını aktif sefere uygular. Araç ve oyuncu her bölüm/checkpoint dönüşünde yeniden
+  // oluşturulduğu için bu çağrılmazsa zorluk seçimi sessizce "Normal"e döner.
+  _applyDifficultyToRun({ fresh = false } = {}) {
+    const diff = this.difficultyConfig || getDifficultyConfig(this.difficultyId);
+    if (this.vehicle) {
+      this.vehicle.difficultyDamageMult = diff.vehicleDamageMult ?? 1.0;
+      this.vehicle.difficultyBatteryDrainMult = diff.batteryDrainMult ?? 1.0;
+      this.vehicle.maxHull = Math.round(this.vehicle.maxHull * (diff.hullMult ?? 1.0));
+      this.vehicle.hull = this.vehicle.maxHull;
+      this.vehicle.maxBattery = Math.round(this.vehicle.maxBattery * (diff.batteryMult ?? 1.0));
+      this.vehicle.battery = this.vehicle.maxBattery;
+    }
+    if (this.player) {
+      this.player.difficultyDamageMult = diff.zombieDamageMult ?? 1.0;
+      this.player.staminaRegenMult = diff.staminaRegenMult ?? 1.0;
+      this.player.maxHealth = PLAYER.MAX_HEALTH + (diff.maxHealthBonus || 0);
+      this.player.health = this.player.maxHealth;
+      if (fresh) {
+        this.player.bottleAmmo = Math.max(1, BOTTLE.MAX_AMMO + (diff.bottleAmmoBonus || 0));
+      }
+    }
+    if (fresh && diff.bonusConsumables) {
+      for (const [k, v] of Object.entries(diff.bonusConsumables)) {
+        if (v) this.inventory[k] = (this.inventory[k] || 0) + v;
+      }
+    }
+  }
+
+  _getDifficultyMult(key) {
+    const diff = this.difficultyConfig || getDifficultyConfig(this.difficultyId);
+    return diff[key] ?? 1.0;
   }
 
   _attachVehicleCallbacks() {
@@ -3545,6 +3680,7 @@ class VadiKacisiGame {
     this.player.setExtinguishAnim(false);
     this.player.setRepairAnim(false);
     this.player.hideInVehicle();
+    this._applyDifficultyToRun({ fresh: false });
     this._clearDetachedParts();
     this._clearFlipHelpers();
     this._exitDialogueFocus(false);
@@ -4002,10 +4138,14 @@ class VadiKacisiGame {
       this.player.spawnAt(exitPos, this.vehicle.yaw);
       this.vehicle.setDriverVisible(false);
       this.inVehicle = false;
+      // Acil çıkış: sürünün ortasına atılan oyuncuya kaçma şansı ver (şok dalgası + kısa dokunulmazlık)
+      this.zombies.applyRepulseWave(this.vehicle.position, 9.5, 11, null);
+      this.particles.spawnSonicRing?.(this.vehicle.position, 9.5, 0xf5c056);
+      this._ejectGraceTimer = 2.5;
     }
 
     this.spawnComicPopup(this.vehicle.position, 'ARAÇ BOZULDU!', '#f28b7c');
-    this.showToast(`Pickup bozuldu! Yaya devam et veya aracın yanında ${this._getRepairHintText()} kullan.`, 'horde');
+    this.showToast(`${this.vehicle.spec.name} bozuldu! Hemen uzaklaş, sonra aracın yanında ${this._getRepairHintText()} kullan.`, 'horde');
   }
 
   triggerHorn() {
@@ -4233,12 +4373,12 @@ class VadiKacisiGame {
         this.showToast('Araç tekrar çalışır durumda! [E] ile binebilirsin.', 'car');
       }
     } else if (type === 'medkit') {
-      if (this.player.health >= 99) {
+      if (this.player.health >= (this.player.maxHealth || PLAYER.MAX_HEALTH) - 1) {
         this.showToast('Canın zaten tam.', 'health');
         return;
       }
       this.inventory.medkit--;
-      this.player.health = Math.min(PLAYER.MAX_HEALTH, this.player.health + 45);
+      this.player.health = Math.min(this.player.maxHealth || PLAYER.MAX_HEALTH, this.player.health + 45);
       this.player.stamina = PLAYER.MAX_STAMINA;
       this.sound.playUseItem();
       const pos = this.inVehicle ? this.vehicle.position : this.player.position;
@@ -4639,6 +4779,7 @@ class VadiKacisiGame {
   }
 
   _exitDialogueFocus(restoreHud = true) {
+    this.occluder?.restoreAll();
     if (!this._dialogueFocusActive && !restoreHud) return;
     this._dialogueFocusActive = false;
     this._dialogueCamInit = false;
@@ -5658,7 +5799,7 @@ class VadiKacisiGame {
   _applyCrewSupportEffect(prof, fx) {
     if (fx.hull) this.vehicle.repair(fx.hull);
     if (fx.battery) this.vehicle.battery = Math.min(this.vehicle.maxBattery, this.vehicle.battery + fx.battery);
-    if (fx.health) this.player.health = Math.min(PLAYER.MAX_HEALTH, this.player.health + fx.health);
+    if (fx.health) this.player.health = Math.min(this.player.maxHealth || PLAYER.MAX_HEALTH, this.player.health + fx.health);
     if (fx.fullStamina) this.player.stamina = PLAYER.MAX_STAMINA;
     if (fx.nitro) this.vehicle.nitro = Math.min(VEHICLE.MAX_NITRO, this.vehicle.nitro + fx.nitro);
     if (fx.parts) this.inventory.parts += fx.parts;
@@ -6629,7 +6770,7 @@ class VadiKacisiGame {
       const canRespawn = !isSuccess && !!this.savedCheckpoint;
       this.ui.btnRespawnCheckpoint.classList.toggle('hidden', !canRespawn);
       if (canRespawn) {
-        const cpText = `KONTROL NOKTASI ${this.savedCheckpoint.level}'DEN DEVAM ET`;
+        const cpText = `${this.savedCheckpoint.level}. KONTROLE DÖN`;
         if (this.ui.respawnCpLabel) this.ui.respawnCpLabel.textContent = cpText;
         if (this.ui.respawnCpLabelO) this.ui.respawnCpLabelO.textContent = cpText;
       }
@@ -6866,7 +7007,7 @@ class VadiKacisiGame {
     this.ui.barHull.className = `meter-fill ${this.vehicle.broken ? 'f-alert' : 'f-ochre'}`;
     this.ui.valHull.textContent = this.vehicle.broken ? 'BOZUK' : `${Math.round(this.vehicle.hull)}`;
     this.ui.valHull.classList.toggle('is-broken', this.vehicle.broken);
-    this.ui.barHealth.style.width = `${hpPct}%`;
+    this.ui.barHealth.style.width = `${Math.min(100, Math.round((this.player.health / Math.max(1, this.player.maxHealth || PLAYER.MAX_HEALTH)) * 100))}%`;
     this.ui.valHealth.textContent = `${hpPct}`;
     this.ui.barNitro.style.width = `${nitPct}%`;
     this.ui.barNitro.classList.toggle('active', this.vehicle.nitroActive);
@@ -7022,6 +7163,7 @@ class VadiKacisiGame {
     const hordeGap = Math.max(0, Math.round(this.hordeZ - focusPos.z));
     this.ui.hordeDist.textContent = `${hordeGap}m`;
     this.ui.hordeChip.classList.toggle('danger', hordeGap < 28);
+    this._updateCompassAndPulse(focusPos, distToGoal, hordeGap, goalTargetZ);
 
     // Salvage Parts counter & Crew Radio Chat button
     if (this.ui.cntParts) this.ui.cntParts.textContent = `${this.inventory.parts ?? 0}`;
@@ -7129,6 +7271,22 @@ class VadiKacisiGame {
       };
       this.garageBase.update(dt, this.camera, this.cameraRig, this.input, viewState);
       this.garageOrbitYaw = viewState.orbitYaw;
+      if (!this.garageCockpitPreview) {
+        const gv = this.garageBase.vehicle;
+        this._garageFocus = this._garageFocus || new THREE.Vector3();
+        this._garageFocus.copy(gv.position);
+        this._garageFocus.y += 1.0;
+        this._garageExclude = this._garageExclude || new Set();
+        this._garageExclude.clear();
+        this._garageExclude.add(gv.group);
+        this.occluder.update(this.camera.position, this._garageFocus, [this.garageBase.scene], {
+          exclude: this._garageExclude,
+          spread: 1.3,
+          dt,
+        });
+      } else if (this.occluder.hidden.size) {
+        this.occluder.restoreAll();
+      }
       return;
     }
 
@@ -7208,6 +7366,8 @@ class VadiKacisiGame {
     let doorOverridePose = null;
     if (this.state === 'playing') {
       this.runTime += dt;
+      this._carSiegeBudget = Math.min(14, (this._carSiegeBudget ?? 14) + 8 * dt);
+      if (this._ejectGraceTimer > 0) this._ejectGraceTimer = Math.max(0, this._ejectGraceTimer - dt);
       const zone = this._updateZoneAtmosphere(dt, focusPos.z);
 
       if (this.doorAnim) {
@@ -7644,7 +7804,8 @@ class VadiKacisiGame {
       const progress = THREE.MathUtils.clamp((WORLD.START_Z - focusPos.z) / (WORLD.START_Z - goalZ), 0, 1);
       const hordeSpeed =
         (HORDE.BASE_SPEED + progress * HORDE.SPEED_PER_PROGRESS) *
-        (this.activeLevelConfig?.hordeSpeedMult || levelCfg.hordeSpeedMult || 1.0);
+        (this.activeLevelConfig?.hordeSpeedMult || levelCfg.hordeSpeedMult || 1.0) *
+        this._getDifficultyMult('hordeSpeedMult');
       this.hordeZ -= hordeSpeed * dt;
       if (this.hordeZ - focusPos.z > HORDE.MAX_CATCHUP_GAP) {
         this.hordeZ = focusPos.z + HORDE.MAX_CATCHUP_GAP;
@@ -7657,7 +7818,9 @@ class VadiKacisiGame {
         this.vehicle,
         this.world.colliders,
         this.hordeZ,
-        zone.zombieSpeedMult * (this.activeLevelConfig?.zombieSpeedMult || levelCfg.zombieSpeedMult || 1.0),
+        zone.zombieSpeedMult *
+          (this.activeLevelConfig?.zombieSpeedMult || levelCfg.zombieSpeedMult || 1.0) *
+          this._getDifficultyMult('zombieSpeedMult'),
         {
           onHowlerScream: (howler, howlRadius, alertedCount) => {
             this.sound.playHowlerScream();
@@ -7783,7 +7946,12 @@ class VadiKacisiGame {
             const dmg = z.getAttackDamage();
             if (hitCar) {
               // Strictly damages ONLY the vehicle — driver inside cab takes 0 health damage!
-              const broke = this.vehicle.takeDamage(Math.max(6, dmg * 0.55), false);
+              // Kuşatma hasar tavanı: aynı anda saldıran kalabalık gövdeyi saniyeler içinde eritmesin.
+              const wanted = Math.max(6, dmg * 0.55);
+              const allowed = Math.min(wanted, Math.max(0, this._carSiegeBudget ?? 14));
+              this._carSiegeBudget = (this._carSiegeBudget ?? 14) - allowed;
+              if (allowed <= 0.5) return;
+              const broke = this.vehicle.takeDamage(allowed, false);
               this.spawnComicPopup(this.vehicle.position, 'ARAÇ HASAR', '#f28b7c');
               if (broke) this._handleVehicleBreakdown();
             } else {
@@ -7796,7 +7964,7 @@ class VadiKacisiGame {
         {
           noiseRadius: this.inVehicle ? undefined : this.player.noiseRadius,
           targetSilent: !this.inVehicle && this.player.isSilent,
-          targetInvulnerable: !this.inVehicle && this.player.isDashing,
+          targetInvulnerable: !this.inVehicle && (this.player.isDashing || (this._ejectGraceTimer || 0) > 0),
           fireZones: this.fireRings.getActiveZones(),
         }
       );
@@ -8194,6 +8362,16 @@ class VadiKacisiGame {
           }
           this.camera.lookAt(this._dialogueCamLook);
         }
+        // Konuşulan kişiyle kamera arasına giren ağaç tacı / dal / direkleri gizle
+        if (this.state !== 'crewChat') {
+          this.occluder.update(this.camera.position, this._dialogueCamLook, [this.scene], {
+            sticky: true,
+            spread: 0.55,
+            endPad: 0.7,
+            interval: 0.15,
+            dt,
+          });
+        }
       }
     } else {
       this._dialogueCamInit = false;
@@ -8278,4 +8456,5 @@ class VadiKacisiGame {
 const game = new VadiKacisiGame();
 if (import.meta.env.DEV) {
   window.__vadiGame = game;
+  window.__terrain = { getRoadCenterX, getRoadYaw, getTerrainHeight };
 }

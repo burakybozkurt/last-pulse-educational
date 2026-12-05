@@ -1503,7 +1503,7 @@ export function createValleyTerrain() {
       let inStream = false;
       for (let s = 0; s < _levelState.streams.length; s++) {
         const st = _levelState.streams[s];
-        if (Math.abs(cx - st.xCenter) < 46) {
+        if (Math.abs(cx - st.xCenter) < 33) {
           const sz = getStreamCenterZ(st, cx);
           if (Math.abs(cz - sz) < st.halfWidth * 1.02) {
             inStream = true;

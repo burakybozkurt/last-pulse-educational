@@ -1627,11 +1627,19 @@ export function createStreamVisual(lengthX = 72, widthZ = 9, meanderOffsetFn = n
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
   const baseY = new Float32Array(pos.count);
+  // Uçlara doğru suyu daralt: arazi oyuğu ±32m'den sonra yumuşadığı için düz kesik dikdörtgen uç
+  // yerine doğal sivri bir dere ağzı oluşur (taper 0.62*L/2 → 0.8*L/2).
+  const halfL = lengthX * 0.5;
   for (let i = 0; i < pos.count; i++) {
-    if (meanderOffsetFn) {
-      const vx = pos.getX(i);
-      pos.setZ(i, pos.getZ(i) + meanderOffsetFn(vx));
-    }
+    const vx = pos.getX(i);
+    const ax = Math.abs(vx);
+    const tt = THREE.MathUtils.clamp((ax - halfL * 0.62) / (halfL * 0.18), 0, 1);
+    const taper = 1 - tt * tt * (3 - 2 * tt);
+    let vz = pos.getZ(i) * Math.max(0.04, taper);
+    if (meanderOffsetFn) vz += meanderOffsetFn(vx);
+    pos.setZ(i, vz);
+    // Daralan uçlar hafifçe aşağı insin, yamaca gömülsün
+    pos.setY(i, pos.getY(i) - (1 - taper) * 0.5);
     baseY[i] = pos.getY(i);
   }
   geo.computeVertexNormals();
