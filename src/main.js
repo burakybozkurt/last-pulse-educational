@@ -62,6 +62,7 @@ import { updateFieldGarages } from './world/fieldGarage.js';
 import { FieldGaragePanel } from './ui/fieldGaragePanel.js';
 import { FinaleDirector } from './systems/finale.js';
 import { AchievementManager } from './systems/achievements.js';
+import { GamepadInput } from './systems/gamepad.js';
 import { AmbientAudio } from './systems/ambientAudio.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
@@ -243,6 +244,7 @@ class VadiKacisiGame {
     this._tutorialPending = false;
     this._forceTutorial = false;
     this.finale = new FinaleDirector(this);
+    this.gamepad = new GamepadInput(this);
     this.achievements = new AchievementManager(this.sound);
     this.runStats = this._freshRunStats();
     this.activeFieldGarage = null;
@@ -8068,6 +8070,7 @@ class VadiKacisiGame {
             if (combo >= 10) this.achievements.unlock('combo10');
             if (killed && z.variant?.id === 'riot') this.achievements.unlock('riot_down');
             const heavyHit = z.classType === 'behemoth' || z.variant.id === 'bruiser' || Math.abs(this.vehicle.speed) > 14;
+            this.gamepad?.rumble(heavyHit ? 0.85 : 0.35, heavyHit ? 160 : 70);
             this.sound.playZombieDamage(heavyHit || killed);
             this.sound.playCombo(combo);
             if (heavyHit) {
@@ -8173,6 +8176,7 @@ class VadiKacisiGame {
             this.sound.playDash?.();
           },
           onLeaperLatch: (z) => {
+            this.gamepad?.rumble(0.7, 220);
             this.requestSlowMo(0.45, 0.35, { force: true });
             this.cameraRig.shake(0.55, 0.32);
             this.postFX.addDamage(0.35);
@@ -8216,6 +8220,7 @@ class VadiKacisiGame {
             this.spawnComicPopup(this.player.position, `ÜSTÜNE ATLADI! -${dmg}`, '#f28b7c', 'is-combo');
           },
           onArmorBlock: (z, speed) => {
+            this.gamepad?.rumble(1, 200);
             this.requestHitStop(0.06);
             this.particles.spawnBurst(z.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xfff1a8, 12);
             this.sound.playCarCrashStone?.(0.75);
@@ -9227,6 +9232,7 @@ class VadiKacisiGame {
     const rawDt = this.clock.getDelta();
     const dt = Math.min(0.05, rawDt);
     this.adaptiveQuality.sample(rawDt, this.state === 'playing');
+    this.gamepad?.update();
     this.tutorial?.setVisible(this.state === 'playing');
     if (this.finale.active) this.finale.setHudVisible(this.state === 'playing');
     if (this.state === 'intro' && this.introCinematic) {
