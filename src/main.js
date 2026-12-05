@@ -56,6 +56,8 @@ import { AdaptiveQuality } from './systems/adaptiveQuality.js';
 import { PostFX } from './systems/postFX.js';
 import { WeatherSystem } from './systems/weather.js';
 import { HordeWall } from './entities/hordeWall.js';
+import { Tutorial, isTutorialDone } from './systems/tutorial.js';
+import { createSupplyPickup } from './world/props.js';
 import { AmbientAudio } from './systems/ambientAudio.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
@@ -230,6 +232,12 @@ class VadiKacisiGame {
     this.skillsActiveTab = 'vehicle';
     this.skillsListeningSlot = null;
     this.skills = new SkillLoadoutManager();
+    this.tutorial = new Tutorial(this, {
+      spawnRamTargets: () => this._spawnTutorialZombies(),
+      spawnLootCrate: () => this._spawnTutorialCrate(),
+    });
+    this._tutorialPending = false;
+    this._forceTutorial = false;
     this._hudSkillCards = [];
     this._renderedSkillMode = null;
     this.cabinTab = 'base';
@@ -850,6 +858,11 @@ class VadiKacisiGame {
       }
       if (this.state !== 'playing') return;
 
+      if (e.code === 'KeyT' && this.tutorial?.active) {
+        this.tutorial.skip();
+        return;
+      }
+
       const activeMode = this.inVehicle ? 'vehicle' : 'foot';
       const matchedSlot = this.skills.findSlotByKey(activeMode, e.code);
       if (matchedSlot) {
@@ -988,6 +1001,7 @@ class VadiKacisiGame {
       this._startWithLoading('base');
     });
     document.getElementById('btn-start-direct')?.addEventListener('click', () => this._startWithLoading('level'));
+    document.getElementById('btn-start-tutorial')?.addEventListener('click', () => this.startTutorialRun());
     const btnStartSkills = document.getElementById('btn-start-skills');
     if (btnStartSkills) btnStartSkills.addEventListener('click', () => this.openSkillsModal('title'));
     document.getElementById('btn-pause-main-menu')?.addEventListener('click', () => this.returnToMainMenu());
@@ -1962,6 +1976,7 @@ class VadiKacisiGame {
     this.sound.setBgmActive(false);
     this._clearInput();
     this._clearHudFx();
+    this.tutorial?.abort();
     this.state = 'title';
     this.fpLook?.sync();
     this.ui.hud.classList.add('hidden');
@@ -3423,6 +3438,10 @@ class VadiKacisiGame {
     // Bölüm başında sürüyü gösteren kısa kamera dönüşü (ilk oynanabilir karede başlar)
     this._hordeRevealPending = true;
     this._hordeRevealT = -1;
+    this.tutorial?.abort();
+    this._tutorialPending =
+      (levelConfig?.order ?? 1) === 1 && !this._demoMode && (this._forceTutorial || !isTutorialDone());
+    this._forceTutorial = false;
     this.bridge = new RiverAndBridge(this.scene, this.world.colliders);
     this.particles = new ParticleSystem(this.scene);
     this.tireTracks = new TireTrackManager(this.scene);
@@ -5149,6 +5168,7 @@ class VadiKacisiGame {
     this.state = 'choice';
     this.fpLook?.sync();
     this.activeEncounter = enc;
+    this.tutorial?.notify('encounter');
     this._setDialoguePhase('choice', 'talk', true);
     this._enterDialogueFocus(enc.npcWorldPos || enc.pos, true);
     enc._goodwillGifted = false;
@@ -6704,6 +6724,7 @@ class VadiKacisiGame {
   }
 
   endGame(outcomeOrWon, reason) {
+    this.tutorial?.abort();
     const outcome =
       outcomeOrWon === true
         ? 'completed'
@@ -7489,6 +7510,7 @@ class VadiKacisiGame {
             this.vehicle.setDoorOpenProgress(0);
             this.player.group.visible = true;
             this.doorAnim = null;
+            this.tutorial?.notify('exitVehicle');
             this.showToast('Araçtan indin. Yaya yürürken zombiler seni daha geç fark eder.', 'foot');
           }
         } else {
@@ -7507,6 +7529,7 @@ class VadiKacisiGame {
             this.vehicle.setDriverVisible(this.cameraRig.mode !== 'fp');
             this.vehicle.setHandsVisible(true);
             this.doorAnim = null;
+            this.tutorial?.notify('enterVehicle');
             this.showToast(`${this.vehicle.spec.name} aracına bindin.`, 'car');
           }
         }
@@ -7901,7 +7924,8 @@ class VadiKacisiGame {
       const hordeSpeed =
         (HORDE.BASE_SPEED + progress * HORDE.SPEED_PER_PROGRESS) *
         (this.activeLevelConfig?.hordeSpeedMult || levelCfg.hordeSpeedMult || 1.0) *
-        this._getDifficultyMult('hordeSpeedMult');
+        this._getDifficultyMult('hordeSpeedMult') *
+        (this.tutorial?.hordeMult ?? 1);
       this.hordeZ -= hordeSpeed * dt;
       if (this.hordeZ - focusPos.z > HORDE.MAX_CATCHUP_GAP) {
         this.hordeZ = focusPos.z + HORDE.MAX_CATCHUP_GAP;
@@ -7914,6 +7938,7 @@ class VadiKacisiGame {
         this.sound.playHowlerScream?.();
         this.cameraRig.shake?.(0.25, 0.6);
       }
+      this.tutorial?.update(dt);
       this.hordeWall?.update(dt, this.hordeZ, focusPos, {
         darkness: this.effectiveDarkness ?? 0,
         active: true,
@@ -7967,6 +7992,7 @@ class VadiKacisiGame {
             }
           },
           onVehicleBonk: (z, killed) => {
+            if (killed) this.tutorial?.notify('zombieKilled');
             const { combo, nitroGain } = this.vehicle.registerZombieHit();
             const heavyHit = z.classType === 'behemoth' || z.variant.id === 'bruiser' || Math.abs(this.vehicle.speed) > 14;
             this.sound.playZombieDamage(heavyHit || killed);
@@ -8224,6 +8250,7 @@ class VadiKacisiGame {
         if (dist < lootRadius) {
           p.collected = true;
           p.mesh.visible = false;
+          this.tutorial?.notify('pickup');
           if (p.type in this.inventory) {
             this.inventory[p.type]++;
           }
@@ -8631,6 +8658,45 @@ class VadiKacisiGame {
     return scale;
   }
 
+  // Öğretici: aracın önüne yol üstünde 3 zombi koy
+  _spawnTutorialZombies() {
+    const v = this.vehicle;
+    for (let i = 0; i < 3; i++) {
+      const z = v.position.z - 48 - i * 9;
+      const half = getTrailHalfWidth(z);
+      const x = getRoadCenterX(z) + (i - 1) * Math.min(1.6, half * 0.35);
+      const zb = this.zombies.spawnZombieAt(x, z, 'crawler', false, this.world.colliders, 0);
+      if (zb) zb.tutorialTarget = true;
+    }
+  }
+
+  // Öğretici: yolun üstüne parlayan bir malzeme sandığı koy
+  _spawnTutorialCrate() {
+    const z = this.vehicle.position.z - 42;
+    const x = getRoadCenterX(z) + getTrailHalfWidth(z) * 0.35;
+    const y = getTerrainHeight(x, z);
+    const mesh = createSupplyPickup('scrap');
+    mesh.position.set(x, y, z);
+    this.scene.add(mesh);
+    this.world.pickups.push({
+      id: `p_tut_${Date.now()}`,
+      type: 'scrap',
+      x,
+      z,
+      baseY: y,
+      mesh,
+      collected: false,
+      bonusFoot: false,
+    });
+  }
+
+  /** Ana menüden öğreticiyle Bölüm 1'i başlat */
+  startTutorialRun() {
+    this._forceTutorial = true;
+    this.saveManager.state.selectedLevelId = LEVELS[0].id;
+    this._startWithLoading('level');
+  }
+
   // Bölüm açılışı: kamera ~3.4 sn boyunca geriye dönüp yolu kaplayan sürüyü gösterir, sonra araca döner.
   _applyHordeRevealCamera(dt) {
     if (this._hordeRevealT < 0 || this.state !== 'playing') return;
@@ -8639,6 +8705,10 @@ class VadiKacisiGame {
     const t = this._hordeRevealT;
     if (t >= DUR) {
       this._hordeRevealT = -1;
+      if (this._tutorialPending) {
+        this._tutorialPending = false;
+        this.tutorial?.start();
+      }
       return;
     }
     const ease = (x) => x * x * (3 - 2 * x);
@@ -8668,6 +8738,7 @@ class VadiKacisiGame {
     const rawDt = this.clock.getDelta();
     const dt = Math.min(0.05, rawDt);
     this.adaptiveQuality.sample(rawDt, this.state === 'playing');
+    this.tutorial?.setVisible(this.state === 'playing');
     if (this.state === 'intro' && this.introCinematic) {
       this._pauseRendered = false;
       this.introCinematic.update(dt);

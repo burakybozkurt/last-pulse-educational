@@ -1542,3 +1542,100 @@ body {
 .lp-compass__ticks.is-live { z-index: 2; }
 .lp-compass__ticks.is-live > span { text-shadow: 0 0 3px var(--lp-paper), 0 0 2px var(--lp-paper); }
 .lp-compass__mark { z-index: 1; width: 4px; opacity: 0.9; }
+
+/* --------------------------------------------------------------------------
+   Oyun içi öğretici kartı
+   -------------------------------------------------------------------------- */
+.lp-tut {
+  position: fixed;
+  left: 18px;
+  top: 262px;
+  width: min(360px, 44vw);
+  z-index: 60;
+  background: var(--lp-paper);
+  color: var(--lp-ink);
+  border: 3px solid var(--lp-ink);
+  border-radius: 12px;
+  box-shadow: 0 5px 0 var(--lp-ink), 0 14px 30px rgba(0, 0, 0, 0.35);
+  padding: 10px 14px 11px;
+  font-family: Rubik, sans-serif;
+  pointer-events: none;
+  transition: opacity 0.25s, border-color 0.2s;
+}
+.lp-tut.hidden { display: none; }
+.lp-tut.is-hidden-soft { opacity: 0; }
+.lp-tut.is-enter { animation: lpTutIn 0.42s cubic-bezier(.2,1.4,.4,1); }
+@keyframes lpTutIn {
+  from { transform: translateX(-24px) scale(0.94); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.lp-tut__head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.lp-tut__tag {
+  background: var(--lp-teal);
+  color: #fff;
+  border: 2px solid var(--lp-ink);
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  padding: 1px 6px;
+}
+.lp-tut__step { font-size: 11px; font-weight: 900; color: var(--lp-ink-soft); }
+.lp-tut__skip {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: var(--lp-ink-soft);
+  pointer-events: auto;
+  cursor: pointer;
+}
+.lp-tut__title {
+  font-family: 'Lilita One', Rubik, sans-serif;
+  font-size: 22px;
+  letter-spacing: 0.02em;
+  color: var(--lp-ochre-deep);
+  line-height: 1.1;
+}
+.lp-tut__body { font-size: 13px; font-weight: 700; line-height: 1.55; margin-top: 3px; }
+.lp-tut__body .lp-kbd { margin: 0 1px; }
+.lp-tut__foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.lp-tut__bar {
+  flex: 1;
+  height: 9px;
+  border: 2px solid var(--lp-ink);
+  border-radius: 6px;
+  background: var(--lp-paper-2);
+  overflow: hidden;
+}
+.lp-tut__bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--lp-ochre), var(--lp-yellow));
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 0.15s linear;
+}
+.lp-tut__counter { font-size: 12px; font-weight: 900; min-width: 34px; text-align: right; }
+.lp-tut__check {
+  position: absolute;
+  right: -14px;
+  top: -14px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--lp-grass);
+  color: #fff;
+  border: 3px solid var(--lp-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 900;
+  transform: scale(0);
+}
+.lp-tut.is-done { border-color: #3f7d1f; }
+.lp-tut.is-done .lp-tut__skip { visibility: hidden; }
+.lp-tut.is-done .lp-tut__bar i { background: var(--lp-grass); }
+.lp-tut.is-done .lp-tut__check { animation: lpTutCheck 0.45s cubic-bezier(.2,1.6,.4,1) forwards; }
+@keyframes lpTutCheck { from { transform: scale(0) rotate(-30deg); } to { transform: scale(1) rotate(0); } }
