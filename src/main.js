@@ -55,6 +55,7 @@ import { OcclusionClearer } from './systems/occlusionClear.js';
 import { AdaptiveQuality } from './systems/adaptiveQuality.js';
 import { PostFX } from './systems/postFX.js';
 import { WeatherSystem } from './systems/weather.js';
+import { HordeWall } from './entities/hordeWall.js';
 import { AmbientAudio } from './systems/ambientAudio.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
@@ -3374,6 +3375,8 @@ class VadiKacisiGame {
     this.fireRings?.dispose?.();
     this.weather?.dispose?.();
     this.weather = null;
+    this.hordeWall?.dispose?.();
+    this.hordeWall = null;
     if (this.bridge) this.bridge.dispose();
     disposeWorld(this.scene, this.world);
     while (this.scene.children.length > 0) {
@@ -3411,6 +3414,15 @@ class VadiKacisiGame {
     });
     this._stormAnnounced = false;
     this._applyWeatherSchedule(0, true);
+    this.hordeWall = new HordeWall(this.scene, {
+      getTerrainHeight,
+      getRoadCenterX,
+      getTrailHalfWidth,
+      quality: this.graphicsQuality,
+    });
+    // Bölüm başında sürüyü gösteren kısa kamera dönüşü (ilk oynanabilir karede başlar)
+    this._hordeRevealPending = true;
+    this._hordeRevealT = -1;
     this.bridge = new RiverAndBridge(this.scene, this.world.colliders);
     this.particles = new ParticleSystem(this.scene);
     this.tireTracks = new TireTrackManager(this.scene);
@@ -4805,6 +4817,8 @@ class VadiKacisiGame {
   }
 
   _enterDialogueFocus(targetPos, hideVehicle = true) {
+    // Diyalog açılırken dünyaya bağlı uçuşan yazılar (ARAÇ HASAR vb.) sahnenin üstünde kalmasın
+    if (this.ui.popupLayer) this.ui.popupLayer.innerHTML = '';
     this._dialogueFocusActive = true;
     this._dialogueCamInit = false;
     this.ui.hud.classList.add('hidden');
@@ -6470,6 +6484,7 @@ class VadiKacisiGame {
   }
 
   spawnComicPopup(worldPos, text, color = '#f3ece0', variant = '') {
+    if (this.state !== 'playing') return;
     const proj = worldPos.clone().add(new THREE.Vector3(0, 2.4, 0)).project(this.camera);
     if (proj.z > 1) return;
     const x = (proj.x * 0.5 + 0.5) * window.innerWidth;
@@ -7891,6 +7906,18 @@ class VadiKacisiGame {
         this.hordeZ = focusPos.z + HORDE.MAX_CATCHUP_GAP;
       }
 
+      if (this._hordeRevealPending && !this.doorAnim) {
+        this._hordeRevealPending = false;
+        this._hordeRevealT = 0;
+        this.showToast('SÜRÜ PEŞİNDE! Durma, Tahliye Tepesi yönüne sür!', 'warning');
+        this.sound.playHowlerScream?.();
+        this.cameraRig.shake?.(0.25, 0.6);
+      }
+      this.hordeWall?.update(dt, this.hordeZ, focusPos, {
+        darkness: this.effectiveDarkness ?? 0,
+        active: true,
+        forceVisible: this._hordeRevealT >= 0,
+      });
       this.zombies.update(
         dt,
         focusPos,
@@ -8458,14 +8485,53 @@ class VadiKacisiGame {
       }
     } else {
       this._dialogueCamInit = false;
+      // Önceki karede sinematik kamera bindirmesi yapıldıysa, kamera düzeneğinin kendi pozunu geri yükle
+      if (this._camSaved) {
+        this.camera.position.copy(this._camSaved.pos);
+        this.camera.quaternion.copy(this._camSaved.quat);
+        this._camSaved = null;
+      }
       this.cameraRig.update(dt, {
         inVehicle: this.inVehicle,
         vehicle: this.vehicle,
         player: this.player,
         overridePose: doorOverridePose,
       });
+      this._applyHordeRevealCamera(dt);
     }
     this._updateWorldPrompts();
+  }
+
+  // Bölüm açılışı: kamera ~3.4 sn boyunca geriye dönüp yolu kaplayan sürüyü gösterir, sonra araca döner.
+  _applyHordeRevealCamera(dt) {
+    if (this._hordeRevealT < 0 || this.state !== 'playing') return;
+    const DUR = 3.4;
+    this._hordeRevealT += dt;
+    const t = this._hordeRevealT;
+    if (t >= DUR) {
+      this._hordeRevealT = -1;
+      return;
+    }
+    const ease = (x) => x * x * (3 - 2 * x);
+    const w = t < 0.75 ? ease(t / 0.75) : t > DUR - 0.8 ? ease((DUR - t) / 0.8) : 1;
+    const focus = this.inVehicle ? this.vehicle.position : this.player.position;
+    const hz = this.hordeZ + 8;
+    const hx = getRoadCenterX(hz);
+    const hy = getTerrainHeight(hx, hz);
+    // Göz: aracın biraz önünde ve yukarısında, sürüye bakar (araç da kadrajın önünde kalır)
+    const eye = this._revealEye || (this._revealEye = new THREE.Vector3());
+    const look = this._revealLook || (this._revealLook = new THREE.Vector3());
+    const drift = (t / DUR) * 3;
+    // Kamera araçla sürü arasında, sürüye doğru yavaşça yaklaşır (dolly-in)
+    const k = 0.42 + (t / DUR) * 0.12;
+    const ez = focus.z + (hz - focus.z) * k;
+    const ex = getRoadCenterX(ez) + 3.2 + drift * 0.4;
+    eye.set(ex, getTerrainHeight(ex, ez) + 5.2 + drift * 0.3, ez);
+    look.set(hx, hy + 1.4, hz + 6);
+    this._camSaved = { pos: this.camera.position.clone(), quat: this.camera.quaternion.clone() };
+    const rigLook = this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(20));
+    this.camera.position.lerp(eye, w);
+    this.camera.lookAt(rigLook.lerp(look, w));
   }
 
   _loop() {

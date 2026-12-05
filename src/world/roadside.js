@@ -15,10 +15,12 @@ const _s = new THREE.Vector3();
 const _p = new THREE.Vector3();
 const _c = new THREE.Color();
 
-class MeshBuilder {
-  constructor(rand = Math.random) {
+export class MeshBuilder {
+  /** tags: true ise her parçaya 'aTag' (float) köşe niteliği yazılır (shader animasyonu için) */
+  constructor(rand = Math.random, { tags = false } = {}) {
     this.rand = rand;
     this.parts = [];
+    this.tags = tags;
   }
 
   /** geo: yeni oluşturulmuş geometri (burada tüketilir ve dispose edilir) */
@@ -46,6 +48,7 @@ class MeshBuilder {
       }
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    if (this.tags) g.setAttribute('aTag', new THREE.BufferAttribute(new Float32Array(n).fill(o.tag || 0), 1));
     this.parts.push(g);
     return this;
   }
@@ -493,7 +496,7 @@ function getLampGeos() {
   return _lampGeoCache;
 }
 
-function makeGradientTexture(kind) {
+export function makeGradientTexture(kind) {
   const c = document.createElement('canvas');
   c.width = kind === 'pool' ? 128 : 4;
   c.height = 128;
