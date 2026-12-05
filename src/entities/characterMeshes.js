@@ -1228,7 +1228,9 @@ export function createZombieMeshParts(variant, standPivotY = 0.9) {
   const isSpecial =
     variant.accessory === 'howler_throat' ||
     variant.accessory === 'behemoth_armor' ||
-    variant.accessory === 'pyro_flame';
+    variant.accessory === 'pyro_flame' ||
+    variant.accessory === 'leaper' ||
+    variant.accessory === 'riot';
 
   const zBuild = isSpecial
     ? { sx: 1.0, sy: 1.0, torsoW: 1.0 }
@@ -1443,6 +1445,55 @@ export function createZombieMeshParts(variant, standPivotY = 0.9) {
     );
     helm.position.y = 0.1;
     head.add(helm);
+  } else if (variant.accessory === 'leaper') {
+    // Sıçrayan: yırtık kapüşon, uzun pençeli kollar, sırtta kemik çıkıntıları
+    const hoodMat = matFlat(0x1f2328, 0.9);
+    const hood = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.62), hoodMat);
+    hood.position.set(0, 0.06, 0.04);
+    hood.scale.set(1.0, 1.08, 1.12);
+    head.add(hood);
+    const boneMat = matFlat(0xd9d2bf, 0.8);
+    for (let k = 0; k < 3; k++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 4), boneMat);
+      spike.position.set(0, 0.2 - k * 0.17, 0.2);
+      spike.rotation.x = Math.PI * 0.62;
+      torso.add(spike);
+    }
+    [armL, armR].forEach((arm) => {
+      arm.children.forEach((c) => {
+        c.scale.y *= 1.32;
+        c.position.y *= 1.32;
+      });
+    });
+  } else if (variant.accessory === 'riot') {
+    // Zırhlı: çevik kuvvet kaskı + vizör, yelek ve önde taşınan kalkan (önden darbeye dayanıklı)
+    const navy = matFlat(0x1b2433, 0.6);
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(0.31, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.62), navy);
+    helm.position.y = 0.08;
+    head.add(helm);
+    const visor = new THREE.Mesh(
+      new THREE.BoxGeometry(0.46, 0.2, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0x3a5a7a, roughness: 0.15, metalness: 0.4, transparent: true, opacity: 0.7, flatShading: true })
+    );
+    visor.position.set(0, 0.02, -0.29);
+    visor.rotation.x = -0.15;
+    head.add(visor);
+    const vest = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.5, 0.36), navy);
+    vest.position.y = 0.02;
+    torso.add(vest);
+    const shield = new THREE.Group();
+    const plate = new THREE.Mesh(
+      new THREE.BoxGeometry(0.78, 1.08, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0x8aa0b4, roughness: 0.3, metalness: 0.5, transparent: true, opacity: 0.82, flatShading: true })
+    );
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.08, 0.08), navy);
+    rim.position.y = 0.52;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.1, 0.07), matFlat(0xf5c542, 0.6));
+    stripe.position.y = -0.3;
+    shield.add(plate, rim, stripe);
+    shield.position.set(-0.08, 0.02, -0.46);
+    shield.rotation.y = 0.12;
+    pivot.add(shield);
   } else if (variant.accessory === 'cap') {
     const capColors = [0x334155, 0x7f1d1d, 0x1e3a5f, 0x3f6212];
     const cap = createStylizedCap(

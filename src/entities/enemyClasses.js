@@ -120,6 +120,32 @@ export const ZOMBIE_VARIANTS = [
     hp: ENEMY_CLASSES.pyro.hp,
     accessory: 'pyro_flame',
   },
+  {
+    // Sıçrayan: araca/oyuncuya atlar, kaputa yapışır; direksiyonu sert kırarak silkelenir
+    id: 'leaper',
+    classType: 'leaper',
+    skin: 0x8a8f9e,
+    shirt: 0x1f2328,
+    pants: 0x26292e,
+    eye: 0x5ef2ff,
+    speed: 5.6,
+    scale: 0.98,
+    hp: 1,
+    accessory: 'leaper',
+  },
+  {
+    // Zırhlı: çevik kuvvet kalkanı önden darbeyi karşılar; yandan/arkadan, nitroyla ya da çok hızlı vur
+    id: 'riot',
+    classType: 'riot',
+    skin: 0x7a8a6a,
+    shirt: 0x1f2a3a,
+    pants: 0x111827,
+    eye: 0xfacc15,
+    speed: 3.7,
+    scale: 1.12,
+    hp: 2,
+    accessory: 'riot',
+  },
 ];
 
 export const STAND_PIVOT_Y = 0.9;
@@ -878,6 +904,167 @@ export class PyroZombie extends BaseZombie {
 /**
  * Verilen düşman tipi kimliğine göre uygun kalıtım sınıfı örneği üretir.
  */
+/**
+ * 6. LeaperZombie (Sıçrayan)
+ * Takip ederken 5-12 m mesafede çömelir (0.5 sn uyarı), sonra hedefin gideceği noktaya balistik sıçrar.
+ * Araçtaysan kaputa/tavana yapışır (zombie.js 'latched' durumu); yayaysan üstüne atılır.
+ */
+export class LeaperZombie extends BaseZombie {
+  constructor(opts) {
+    super(opts);
+    this.isLeaper = true;
+    this.leapCd = 1.2 + Math.random() * 2.2;
+    this.crouchT = 0;
+    this.leapG = 24;
+  }
+
+  tickCooldowns(dt) {
+    super.tickCooldowns(dt);
+    if (this.leapCd > 0) this.leapCd -= dt;
+  }
+
+  onStunInterrupted() {
+    if (this.state === 'crouch' || this.state === 'leap') this.leapCd = 2.5;
+  }
+
+  updateActiveBehavior(dt, ctx) {
+    if (this.state === 'crouch') {
+      this.crouchT -= dt;
+      this.rotateToward(Math.atan2(-ctx.dx, -ctx.dz), dt * 2);
+      if (this.crouchT <= 0) this._startLeap(ctx);
+      return;
+    }
+    if (this.state === 'leap') {
+      this._updateLeap(dt, ctx);
+      return;
+    }
+    super.updateActiveBehavior(dt, ctx);
+    if (
+      this.state === 'chase' &&
+      this.leapCd <= 0 &&
+      !ctx.ignorePlayer &&
+      !ctx.targetFireZone &&
+      ctx.canSee &&
+      ctx.dist > 4.5 &&
+      ctx.dist < 12.5 &&
+      (ctx.latchedCount || 0) < 2
+    ) {
+      this.state = 'crouch';
+      this.crouchT = 0.5;
+      if (ctx.callbacks && ctx.callbacks.onLeaperCrouch) ctx.callbacks.onLeaperCrouch(this);
+    }
+  }
+
+  _startLeap(ctx) {
+    const T = 0.78;
+    let tx = ctx.targetPos.x;
+    let tz = ctx.targetPos.z;
+    const veh = ctx.vehicle;
+    if (ctx.targetInVehicle && veh && veh.velocity) {
+      // Aracın gideceği yeri hedefle
+      tx += veh.velocity.x * T * 0.9;
+      tz += veh.velocity.z * T * 0.9;
+    }
+    const dx = tx - this.pos.x;
+    const dz = tz - this.pos.z;
+    const d = Math.hypot(dx, dz) || 1;
+    const k = d > 15 ? 15 / d : 1;
+    this.vel.set((dx * k) / T, (this.leapG * T) / 2, (dz * k) / T);
+    this.airY = 0.02;
+    this.yaw = Math.atan2(-dx, -dz);
+    this.state = 'leap';
+    if (ctx.callbacks && ctx.callbacks.onLeaperJump) ctx.callbacks.onLeaperJump(this);
+  }
+
+  _updateLeap(dt, ctx) {
+    this.pos.x += this.vel.x * dt;
+    this.pos.z += this.vel.z * dt;
+    this.vel.y -= this.leapG * dt;
+    this.airY += this.vel.y * dt;
+    const veh = ctx.vehicle;
+    if (ctx.targetInVehicle && veh && this.vel.y < 2 && this.airY < 2.6 && ctx.testVehicleHit) {
+      const hit = ctx.testVehicleHit(this.pos.x, this.pos.z, this.radius, veh.position, veh.yaw, 0.45, veh.halfW || 1.18, veh.halfL || 2.68);
+      if (hit && (ctx.latchedCount || 0) < 2) {
+        this.state = 'latched';
+        this.latchSlot = ctx.latchedCount || 0;
+        if (ctx.callbacks && ctx.callbacks.onLeaperLatch) ctx.callbacks.onLeaperLatch(this);
+        return;
+      }
+    }
+    if (this.airY <= 0) {
+      this.airY = 0;
+      const pd = Math.hypot(ctx.targetPos.x - this.pos.x, ctx.targetPos.z - this.pos.z);
+      if (!ctx.targetInVehicle && pd < 1.7 && ctx.callbacks && ctx.callbacks.onLeaperPounce) {
+        ctx.callbacks.onLeaperPounce(this);
+      }
+      // Iska ya da isabet: kısa sendeleme, sonra yeniden takip
+      this.state = 'stagger';
+      this.timer = 0.6;
+      this.vel.set(this.vel.x * 0.15, 0, this.vel.z * 0.15);
+      this.leapCd = 3.4 + Math.random() * 1.6;
+    }
+  }
+
+  updatePose(dt, freezeAI) {
+    if (this.state === 'crouch') {
+      // Yay gibi gerilmiş çömelme + titreme (oyuncuya uyarı)
+      const tr = Math.sin(performance.now() * 0.06) * 0.04;
+      this.parts.pivot.position.y = STAND_PIVOT_Y - 0.32;
+      this.parts.pivot.rotation.set(0.55, 0, tr);
+      this.parts.armL.rotation.set(-0.4, 0, -0.3);
+      this.parts.armR.rotation.set(-0.4, 0, 0.3);
+      this.parts.legL.rotation.x = -0.9;
+      this.parts.legR.rotation.x = -0.9;
+      this.parts.head.rotation.x = -0.5;
+      return;
+    }
+    if (this.state === 'leap') {
+      // Havada: kollar ileri uzanmış, bacaklar geride
+      this.parts.pivot.position.y = STAND_PIVOT_Y;
+      this.parts.pivot.rotation.set(-0.6, 0, 0);
+      this.parts.armL.rotation.set(Math.PI * 0.85, 0, -0.2);
+      this.parts.armR.rotation.set(Math.PI * 0.85, 0, 0.2);
+      this.parts.legL.rotation.x = 0.7;
+      this.parts.legR.rotation.x = 0.4;
+      this.parts.head.rotation.x = 0.3;
+      return;
+    }
+    super.updatePose(dt, freezeAI);
+    // Sinsi, alçak koşu duruşu
+    if (this.state === 'chase') {
+      this.parts.pivot.rotation.x = 0.32;
+      this.parts.head.rotation.x = -0.28;
+    }
+  }
+}
+
+/**
+ * 7. ArmoredZombie (Zırhlı / Çevik Kuvvet)
+ * Kalkanı önde taşır: önden gelen araç darbesi aracı sektirir. Yandan/arkadan, nitroyla veya
+ * çok yüksek hızla vurulmalı. Yaya oyuncuya yavaş ama sert vurur.
+ */
+export class ArmoredZombie extends BaseZombie {
+  constructor(opts) {
+    super(opts);
+    this.isArmored = true;
+  }
+
+  getAttackDamage() {
+    return 16;
+  }
+
+  getKnockbackResistance() {
+    return 0.45;
+  }
+
+  updatePose(dt, freezeAI) {
+    super.updatePose(dt, freezeAI);
+    // Kalkanı önde tutan ağır yürüyüş: sol kol kalkanın arkasında sabit
+    this.parts.armL.rotation.set(Math.PI * 0.3, 0, 0.35);
+    this.parts.pivot.rotation.x = -0.04;
+  }
+}
+
 export function createEnemyInstance(typeId, opts) {
   const variant = ZOMBIE_VARIANTS.find((v) => v.id === typeId) || ZOMBIE_VARIANTS[0];
   const fullOpts = { ...opts, variant };
@@ -886,5 +1073,7 @@ export function createEnemyInstance(typeId, opts) {
   if (variant.classType === 'behemoth') return new BehemothZombie(fullOpts);
   if (variant.classType === 'zombie_dog') return new ZombieDog(fullOpts);
   if (variant.classType === 'pyro') return new PyroZombie(fullOpts);
+  if (variant.classType === 'leaper') return new LeaperZombie(fullOpts);
+  if (variant.classType === 'riot') return new ArmoredZombie(fullOpts);
   return new BaseZombie(fullOpts);
 }

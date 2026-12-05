@@ -8064,6 +8064,72 @@ class VadiKacisiGame {
           onZombieBounce: (z, impact) => {
             this.particles.spawnDust(z.pos, impact > 6 ? 4 : 2, 0xb8a888);
           },
+          // --- Sıçrayan & Zırhlı zombi olayları ---
+          onLeaperCrouch: (z) => {
+            this.sound.playZombieGrowl?.(true, 1.35);
+            this.spawnComicPopup(z.pos, 'SIÇRAYACAK!', '#5ef2ff');
+          },
+          onLeaperJump: () => {
+            this.sound.playDash?.();
+          },
+          onLeaperLatch: (z) => {
+            this.requestSlowMo(0.45, 0.35, { force: true });
+            this.cameraRig.shake(0.55, 0.32);
+            this.postFX.addDamage(0.35);
+            this.sound.playWindowBang?.();
+            this.sound.playZombieVoice({ intense: true, pitch: 1.3, volumeScale: 1, force: true });
+            this.spawnComicPopup(this.vehicle.position.clone().add(new THREE.Vector3(0, 2.2, 0)), 'ARACA ATLADI!', '#5ef2ff', 'is-big');
+            const broke = this.vehicle.takeDamage(3, true);
+            const now = performance.now();
+            if (now > (this._leaperTipUntil || 0)) {
+              this._leaperTipUntil = now + 12000;
+              this.showToast('SIÇRAYAN ARACA YAPIŞTI! Direksiyonu sağa-sola sert kır, sert fren yap ya da NİTRO bas — silkele!', 'warning');
+            }
+            if (broke) this._handleVehicleBreakdown();
+          },
+          onLeaperClaw: (z) => {
+            this.sound.playWindowBang?.();
+            this.cameraRig.shake(0.24, 0.12);
+            this.postFX.addDamage(0.16);
+            if (Math.random() < 0.3) this.postFX.splat(0.45);
+            this.spawnComicPopup(this.vehicle.position.clone().add(new THREE.Vector3(0, 2.2, 0)), `SİLKELE! ${Math.round((z.latchProgress || 0) * 100)}%`, '#5ef2ff');
+            const broke = this.vehicle.takeDamage(3.5, true);
+            if (broke) this._handleVehicleBreakdown();
+          },
+          onLeaperThrown: (z) => {
+            this.sound.playCombo?.(4);
+            this.sound.playZombieDamage(true);
+            this.cameraRig.shake(0.35, 0.2);
+            this.reputation += 2;
+            this.runStats && (this.runStats.leapersThrown = (this.runStats.leapersThrown || 0) + 1);
+            this.spawnComicPopup(z.pos, 'SİLKELEDİN!', '#5ef2ff', 'is-big');
+          },
+          onLeaperPounce: (z) => {
+            if (this.inVehicle || this.player.isDashing || (this._ejectGraceTimer || 0) > 0) return;
+            const dmg = 18;
+            this.sound.playPlayerDamage();
+            this.sound.playZombieVoice({ intense: true, pitch: 1.3, volumeScale: 1, force: true });
+            this.cameraRig.shake(0.6, 0.3);
+            this.postFX.addDamage(0.85);
+            this.player.takeDamage(dmg);
+            this.spawnComicPopup(this.player.position, `ÜSTÜNE ATLADI! -${dmg}`, '#f28b7c', 'is-combo');
+          },
+          onArmorBlock: (z, speed) => {
+            this.requestHitStop(0.06);
+            this.particles.spawnBurst(z.pos.clone().add(new THREE.Vector3(0, 1, 0)), 0xfff1a8, 12);
+            this.sound.playCarCrashStone?.(0.75);
+            this.cameraRig.shake(0.5, 0.26);
+            this.postFX.addDamage(0.25);
+            this.vehicle.speed *= 0.35;
+            const broke = this.vehicle.takeDamage(4 + speed * 0.15, true);
+            this.spawnComicPopup(z.pos, 'KALKAN! YANDAN VUR', '#fde68a', 'is-combo');
+            const now = performance.now();
+            if (now > (this._armorTipUntil || 0)) {
+              this._armorTipUntil = now + 20000;
+              this.showToast('Zırhlı zombi: kalkanı önde! Yandan/arkadan vur, NİTRO ya da Kar Bıçağı ile del — sersemlemişken savunmasız.', 'warning');
+            }
+            if (broke) this._handleVehicleBreakdown();
+          },
           onZombieHit: (z, hitCar) => {
             if (hitCar) {
               this.sound.playDamage();

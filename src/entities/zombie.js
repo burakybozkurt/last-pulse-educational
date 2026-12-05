@@ -21,6 +21,8 @@ import {
   STAND_PIVOT_Y,
   ZOMBIE_VARIANTS,
   ZombieDog,
+  LeaperZombie,
+  ArmoredZombie,
   createEnemyInstance,
 } from './enemyClasses.js';
 
@@ -97,6 +99,10 @@ export class ZombieManager {
       visionRange: 0,
       moveWithFireAvoidance: this._moveWithFireAvoidance,
       findContainingFireZone: this._findContainingFireZone,
+      vehicle: null,
+      callbacks: null,
+      latchedCount: 0,
+      testVehicleHit: testCircleVsVehicleOBB,
       onHowl: (howler, howlRadius) => {
         const count = this.broadcastHowlerAlert(howler, howlRadius, this._aiCtx.targetPos);
         const cb = this._currentCallbacks;
@@ -351,6 +357,11 @@ export class ZombieManager {
           else if (r < 0.74 + eliteBoost * 0.3) typeId = 'howler';
           else if (r < 0.84 + eliteBoost * 0.3) typeId = 'bruiser';
         }
+
+        // Yeni tehditler: Sıçrayan (öğretici bölgeden sonra) ve Zırhlı (kalkanlı) zombiler
+        const special = rand();
+        if (zz < -320 && special < (zz > -410 ? 0.1 : 0.14) + eliteBoost * 0.2) typeId = 'leaper';
+        else if (zz < -360 && special > (zz > -810 ? 0.9 : 0.88) - eliteBoost * 0.2) typeId = 'riot';
 
         this._addZombie(x, zz, typeId, false, rand() * Math.PI * 2, worldColliders);
       }
@@ -744,6 +755,24 @@ export class ZombieManager {
     if (isRamImpact) {
       const sideSign = Math.abs(hit.localX) > 0.14 ? Math.sign(hit.localX) : (Math.sin(z.phase) >= 0 ? 1 : -1);
       const travelSign = Math.sign(vehicle.speed) || 1;
+      // Zırhlı: kalkan araca dönükse (önden) darbeyi karşılar — nitro, kar bıçağı veya ~94 km/s üstü delip geçer
+      if (z.isArmored && z.state !== 'stagger' && z.state !== 'stunned' && !vehicle.nitroActive && !(vehicle.upgrades && vehicle.upgrades.snowPlow) && absCarSpeed < 26) {
+        const zfX = -Math.sin(z.yaw);
+        const zfZ = -Math.cos(z.yaw);
+        const facingCar = zfX * fwdX * travelSign + zfZ * fwdZ * travelSign;
+        if (facingCar < -0.4) {
+          z.hitGrace = 0.65;
+          z.pos.x += pushNX * (hit.penetration + 0.35);
+          z.pos.z += pushNZ * (hit.penetration + 0.35);
+          z.onStunInterrupted();
+          z.state = 'stagger';
+          z.timer = 0.45;
+          z.airY = 0.04;
+          z.vel.set(fwdX * travelSign * 4.2, 1.6, fwdZ * travelSign * 4.2);
+          if (callbacks && callbacks.onArmorBlock) callbacks.onArmorBlock(z, absCarSpeed);
+          return true;
+        }
+      }
       let defX = hit.nx * 0.65 + rightX * sideSign * 0.72 + fwdX * travelSign * 0.45;
       let defZ = hit.nz * 0.65 + rightZ * sideSign * 0.72 + fwdZ * travelSign * 0.45;
       const dLen = Math.hypot(defX, defZ) || 1;
@@ -787,7 +816,109 @@ export class ZombieManager {
     return true;
   }
 
+  /**
+   * Kaputa/tavana yapışmış Sıçrayan: aracı izler, pençeler (hasar), direksiyon sert sağa-sola kırılınca,
+   * sert frenle veya nitroyla silkelenip fırlar. Araç bozulur/oyuncu inerse kendiliğinden düşer.
+   */
+  _updateLatched(z, dt, vehicle, targetInVehicle, callbacks) {
+    if (!vehicle || !targetInVehicle || vehicle.broken || vehicle.hull <= 0) {
+      this._throwOffLatched(z, vehicle, callbacks, false);
+      return;
+    }
+    const yaw = vehicle.yaw;
+    if (!z.latchInit) {
+      z.latchInit = true;
+      z.shake = 0;
+      z.clawT = 0.75;
+      z.prevVehYaw = yaw;
+      z.prevVehSpeed = vehicle.speed;
+      z.prevYawRate = 0;
+      z.latchProgress = 0;
+    }
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const hood = vehicle.getHoodWorldPosition();
+    if (z.latchSlot === 1) {
+      hood.x -= fwdX * 1.7;
+      hood.z -= fwdZ * 1.7;
+      hood.y += 0.5;
+    }
+    z.pos.set(hood.x, hood.y, hood.z);
+    z.airY = Math.max(0, hood.y - this._getTerrainHeight(hood.x, hood.z));
+    z.yaw = yaw + Math.PI;
+
+    // Silkeleme ölçeri: ani yön değişimi (özellikle sağ-sol ters kırma), sert fren, nitro
+    let dyaw = yaw - z.prevVehYaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    const yawRate = dyaw / Math.max(1e-3, dt);
+    const reversal = Math.abs(yawRate) > 0.55 && Math.sign(yawRate) !== Math.sign(z.prevYawRate) ? 0.38 : 0;
+    z.shake += Math.abs(yawRate) * dt * 0.85 + reversal;
+    const accel = (vehicle.speed - z.prevVehSpeed) / Math.max(1e-3, dt);
+    if (accel < -14) z.shake += dt * 2.2;
+    if (vehicle.nitroActive) z.shake += dt * 0.9;
+    z.shake = Math.max(0, z.shake - dt * 0.2);
+    z.prevVehYaw = yaw;
+    if (Math.abs(yawRate) > 0.3) z.prevYawRate = yawRate;
+    z.prevVehSpeed = vehicle.speed;
+    z.latchProgress = Math.min(1, z.shake / 2.4);
+    if (z.shake >= 2.4) {
+      this._throwOffLatched(z, vehicle, callbacks, true);
+      return;
+    }
+
+    z.clawT -= dt;
+    if (z.clawT <= 0) {
+      z.clawT = 1.05;
+      if (callbacks && callbacks.onLeaperClaw) callbacks.onLeaperClaw(z);
+    }
+
+    // Tutunma pozu: çömelmiş, pençeler cama vuruyor
+    const t = performance.now() * 0.001 + z.phase;
+    z.parts.stunStars.visible = false;
+    z.parts.pivot.position.y = STAND_PIVOT_Y - 0.38;
+    z.parts.pivot.rotation.set(0.7 + Math.sin(t * 9) * 0.08, 0, Math.sin(t * 5) * 0.16);
+    z.parts.armL.rotation.set(Math.PI * 0.85 + Math.sin(t * 13) * 0.5, 0, -0.25);
+    z.parts.armR.rotation.set(Math.PI * 0.85 + Math.sin(t * 13 + 1.7) * 0.5, 0, 0.25);
+    z.parts.legL.rotation.x = -1.15;
+    z.parts.legR.rotation.x = -1.0;
+    z.parts.head.rotation.x = -0.35;
+    z.mesh.position.copy(z.pos);
+    z.mesh.rotation.set(0, z.yaw, 0);
+  }
+
+  _throwOffLatched(z, vehicle, callbacks, byPlayer) {
+    z.latchInit = false;
+    const yaw = vehicle ? vehicle.yaw : z.yaw;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    let dx = Math.cos(yaw) * side * 0.85 - Math.sin(yaw) * 0.3;
+    let dz = -Math.sin(yaw) * side * 0.85 - Math.cos(yaw) * 0.3;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len;
+    dz /= len;
+    const air = Math.max(0.6, z.airY);
+    // Aracın gövdesinden dışarı al ki tekrar çarpışmaya girmesin
+    z.pos.x += dx * 1.6;
+    z.pos.z += dz * 1.6;
+    if (byPlayer) {
+      z.hp = 0;
+      this._launchVehicleKnockout(z, dx, dz, 11.5 + Math.abs(vehicle ? vehicle.speed : 0) * 0.3, true);
+      if (callbacks && callbacks.onLeaperThrown) callbacks.onLeaperThrown(z);
+    } else {
+      this._launchVehicleKnockout(z, dx, dz, 6.5, false);
+    }
+    z.airY = air;
+    z.hitGrace = 0.7;
+    z.leapCd = 4;
+  }
+
   update(dt, targetPos, targetInVehicle, vehicle, worldColliders, hordeFrontZ, zoneSpeedMult, callbacks, options = null) {
+    this._aiCtx.vehicle = vehicle;
+    this._aiCtx.callbacks = callbacks;
+    let latched = 0;
+    for (let i = 0; i < this.zombies.length; i++) if (this.zombies[i].state === 'latched') latched++;
+    this._aiCtx.latchedCount = latched;
+    this.latchedCount = latched;
     const baseNoise = targetInVehicle
       ? 22 + Math.min(22, Math.abs(vehicle ? vehicle.speed : 0) * 0.9)
       : 12.0;
@@ -855,6 +986,12 @@ export class ZombieManager {
       }
 
       z.tickCooldowns(dt);
+
+      // --- KAPUTA YAPIŞMIŞ SIÇRAYAN ---
+      if (z.state === 'latched') {
+        this._updateLatched(z, dt, vehicle, targetInVehicle, callbacks);
+        continue;
+      }
 
       // --- KO ---
       if (z.state === 'ko') {
@@ -1109,7 +1246,7 @@ export class ZombieManager {
     for (let a = 0; a < activeIndices.length; a++) {
       const z = this.zombies[activeIndices[a]];
 
-      if (!targetInVehicle && !ignorePlayer && !targetFireZone) {
+      if (!targetInVehicle && !ignorePlayer && !targetFireZone && z.state !== 'leap') {
         const pdx = z.pos.x - targetPos.x;
         const pdz = z.pos.z - targetPos.z;
         const pMin = z.radius + 0.52;
@@ -1131,7 +1268,7 @@ export class ZombieManager {
         }
       }
 
-      this._resolveVehicleOBB(z, vehicle, targetInVehicle, callbacks);
+      if (z.state !== 'leap') this._resolveVehicleOBB(z, vehicle, targetInVehicle, callbacks);
       this._enforceFireZones(z, fireZones);
 
       if (this.env && this.env.clampBounds) {
@@ -1142,7 +1279,7 @@ export class ZombieManager {
       z.mesh.position.copy(z.pos);
       z.mesh.rotation.set(0, z.yaw, 0);
 
-      if (z.state === 'idle' || z.state === 'chase' || z.state === 'search' || z.state === 'howl' || z.state === 'flame' || z.state === 'investigate' || z.state === 'wait_fire') {
+      if (z.state === 'idle' || z.state === 'chase' || z.state === 'search' || z.state === 'howl' || z.state === 'flame' || z.state === 'investigate' || z.state === 'wait_fire' || z.state === 'crouch' || z.state === 'leap') {
         z.updatePose(dt, freezeAI);
       }
     }
