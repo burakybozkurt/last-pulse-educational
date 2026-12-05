@@ -269,14 +269,15 @@ export class Tutorial {
 
   skip() {
     if (!this.active) return;
-    this.finish();
+    this.finish(false);
     this.game.showToast?.('Öğretici atlandı. Ana menüden tekrar oynayabilirsin.', 'info');
   }
 
-  finish() {
+  finish(completed = true) {
     this.active = false;
     this.el.classList.add('hidden');
     setTutorialDone(true);
+    if (completed) this.game.achievements?.unlock('graduate');
   }
 
   /** Bölüm kapanırken / menüye dönerken sessizce gizle (tamamlandı sayılmaz) */

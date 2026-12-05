@@ -132,6 +132,49 @@ export class AmbientAudio {
     this.tensionFilter.frequency.setTargetAtTime(240 + ten * 900, t, 0.8);
   }
 
+  /** Helikopter rotoru: alçak geçiren gürültü + ~13 Hz kare dalga ile "çop-çop" genlik modülasyonu */
+  setRotor(level = 0) {
+    if (!this._init()) return;
+    const ctx = this.ctx;
+    if (!this.rotorGain) {
+      if (level <= 0) return;
+      const src = this._loopNoise(0.53);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 520;
+      const chop = ctx.createGain();
+      chop.gain.value = 0.5;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'square';
+      lfo.frequency.value = 12.5;
+      const lfoAmt = ctx.createGain();
+      lfoAmt.gain.value = 0.48;
+      lfo.connect(lfoAmt);
+      lfoAmt.connect(chop.gain);
+      lfo.start();
+      const thump = ctx.createOscillator();
+      thump.type = 'sine';
+      thump.frequency.value = 48;
+      const thumpG = ctx.createGain();
+      thumpG.gain.value = 0.35;
+      thump.connect(thumpG);
+      thumpG.connect(chop);
+      thump.start();
+      src.connect(lp);
+      lp.connect(chop);
+      this.rotorGain = ctx.createGain();
+      this.rotorGain.gain.value = 0;
+      chop.connect(this.rotorGain);
+      this.rotorGain.connect(this.bus);
+      this._rotorLfo = lfo;
+    }
+    const t = ctx.currentTime;
+    if (t - (this._rotorUpd || 0) < 0.08) return;
+    this._rotorUpd = t;
+    this.rotorGain.gain.setTargetAtTime(level * level * 0.32, t, 0.25);
+    this._rotorLfo.frequency.setTargetAtTime(11 + level * 3.5, t, 0.4);
+  }
+
   /** "Lub-dub" kalp atışı */
   heartbeat(intensity = 1) {
     if (!this._init() || this.sound.muted) return;

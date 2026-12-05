@@ -60,6 +60,8 @@ import { Tutorial, isTutorialDone } from './systems/tutorial.js';
 import { createSupplyPickup } from './world/props.js';
 import { updateFieldGarages } from './world/fieldGarage.js';
 import { FieldGaragePanel } from './ui/fieldGaragePanel.js';
+import { FinaleDirector } from './systems/finale.js';
+import { AchievementManager } from './systems/achievements.js';
 import { AmbientAudio } from './systems/ambientAudio.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
@@ -240,6 +242,9 @@ class VadiKacisiGame {
     });
     this._tutorialPending = false;
     this._forceTutorial = false;
+    this.finale = new FinaleDirector(this);
+    this.achievements = new AchievementManager(this.sound);
+    this.runStats = this._freshRunStats();
     this.activeFieldGarage = null;
     this.fieldGaragePanel = new FieldGaragePanel({
       onClose: () => this.closeFieldGarage(),
@@ -3409,6 +3414,7 @@ class VadiKacisiGame {
     this.weather = null;
     this.hordeWall?.dispose?.();
     this.hordeWall = null;
+    this.finale?.dispose();
     if (this.bridge) this.bridge.dispose();
     disposeWorld(this.scene, this.world);
     while (this.scene.children.length > 0) {
@@ -3456,6 +3462,7 @@ class VadiKacisiGame {
     this._hordeRevealPending = true;
     this._hordeRevealT = -1;
     this._borrowedModels = new Set();
+    this.runStats = this._freshRunStats();
     this.activeFieldGarage = null;
     this.fieldGaragePanel?.hide();
     this.tutorial?.abort();
@@ -6752,6 +6759,8 @@ class VadiKacisiGame {
 
   endGame(outcomeOrWon, reason) {
     this.tutorial?.abort();
+    this.finale?.dispose();
+    this.fieldGaragePanel?.hide();
     const outcome =
       outcomeOrWon === true
         ? 'completed'
@@ -6779,6 +6788,9 @@ class VadiKacisiGame {
       this.sound.playNegativeChoice();
     }
 
+    if (isSuccess && this.runStats.evacuated) this.achievements.unlock('evac');
+    if (isSuccess && this.passengers.length >= 3) this.achievements.unlock('rescuer');
+    this._renderRunStats();
     const commitRes = this.saveManager.commitRunOutcome({
       levelId: this.activeLevelConfig.id,
       levelName: this.activeLevelConfig.name,
@@ -7969,6 +7981,15 @@ class VadiKacisiGame {
       if (this.hordeZ - focusPos.z > HORDE.MAX_CATCHUP_GAP) {
         this.hordeZ = focusPos.z + HORDE.MAX_CATCHUP_GAP;
       }
+      // Final savunmasında sürü duvarı üs kapısının dışında birikir
+      if (this.finale.active && this.world.militaryBase) {
+        this.hordeZ = Math.max(this.hordeZ, this.world.militaryBase.gateZ + 14);
+      }
+      if (this.inVehicle) {
+        const sp = Math.abs(this.vehicle.speed);
+        if (sp > this.runStats.topSpeed) this.runStats.topSpeed = sp;
+        if (sp * 3.1 >= 110) this.achievements.unlock('speed_demon');
+      }
 
       if (this._hordeRevealPending && !this.doorAnim) {
         this._hordeRevealPending = false;
@@ -8033,6 +8054,10 @@ class VadiKacisiGame {
           onVehicleBonk: (z, killed) => {
             if (killed) this.tutorial?.notify('zombieKilled');
             const { combo, nitroGain } = this.vehicle.registerZombieHit();
+            if (combo > this.runStats.maxCombo) this.runStats.maxCombo = combo;
+            if (killed) this.achievements.unlock('first_blood');
+            if (combo >= 10) this.achievements.unlock('combo10');
+            if (killed && z.variant?.id === 'riot') this.achievements.unlock('riot_down');
             const heavyHit = z.classType === 'behemoth' || z.variant.id === 'bruiser' || Math.abs(this.vehicle.speed) > 14;
             this.sound.playZombieDamage(heavyHit || killed);
             this.sound.playCombo(combo);
@@ -8125,6 +8150,7 @@ class VadiKacisiGame {
           },
           onZombieKoPoof: (pos) => {
             this.particles.spawnKoPoof(pos);
+            this._statKill();
           },
           onZombieBounce: (z, impact) => {
             this.particles.spawnDust(z.pos, impact > 6 ? 4 : 2, 0xb8a888);
@@ -8167,6 +8193,7 @@ class VadiKacisiGame {
             this.cameraRig.shake(0.35, 0.2);
             this.reputation += 2;
             this.runStats && (this.runStats.leapersThrown = (this.runStats.leapersThrown || 0) + 1);
+            this.achievements.unlock('shake_off');
             this.spawnComicPopup(z.pos, 'SİLKELEDİN!', '#5ef2ff', 'is-big');
           },
           onLeaperPounce: (z) => {
@@ -8503,13 +8530,25 @@ class VadiKacisiGame {
           const finishNote = this.inVehicle
             ? `Askeri üs kapısından aracınla başarıyla içeri girdin.${passengerSuffix}`
             : `Son etabı yaya tamamlayarak Askeri Üs karargahına giriş yaptın!${passengerSuffix}`;
-          this.endGame('completed', finishNote);
+          if (!this.finale.active) this._startFinale(finishNote);
         }
       } else if (this.player.health <= 0) {
         this.endGame(
           'failed',
           'Yaya mücadele sırasında enfekteler seni durdurdu. Yaya yetenek barındaki Kaçınma, Şişe, Medkit ve Ateş Çemberi ile mesafeni koru.'
         );
+      }
+
+      if (this.finale.active && this.state === 'playing') {
+        if (this.player.health <= 0) {
+          this.endGame('failed', 'Tahliye Tepesi düştü — helikopter gelmeden sürü seni yakaladı. Araçta kal, kapıdan gelenleri ez!');
+        } else {
+          const fin = this.finale.update(dt);
+          if (fin?.done) {
+            this.runStats.evacuated = true;
+            this.endGame('completed', `Helikopterle Tahliye Tepesi'nden kurtuldun! ${this._finaleNote || ''}`);
+          }
+        }
       }
 
       // Autonomous live NPC AI Cabin Radio Chatter & Secret Infected Betrayal Timers
@@ -8696,6 +8735,64 @@ class VadiKacisiGame {
     }
     this._timeScale = scale;
     return scale;
+  }
+
+  // ───────────── Sefer istatistikleri & final ─────────────
+  _freshRunStats() {
+    return { kills: 0, maxCombo: 0, topSpeed: 0, leapersThrown: 0, garageUses: 0, evacuated: false };
+  }
+
+  _statKill() {
+    this.runStats.kills++;
+    if (this.runStats.kills >= 100) this.achievements.unlock('horde_100');
+  }
+
+  _renderRunStats() {
+    const el = document.getElementById('end-run-stats');
+    const achEl = document.getElementById('end-run-ach');
+    const rs = this.runStats;
+    if (el) {
+      const cell = (k, v) => `<div class="lp-rs"><small>${k}</small><b>${v}</b></div>`;
+      el.innerHTML =
+        cell('ZOMBİ', rs.kills) +
+        cell('EN İYİ KOMBO', `x${rs.maxCombo}`) +
+        cell('TEPE HIZ', `${Math.round(rs.topSpeed * 3.1)} km/s`) +
+        cell('SİLKELENEN', rs.leapersThrown) +
+        cell('GARAJ', rs.garageUses) +
+        cell('TAHLİYE', rs.evacuated ? 'HELİ ✓' : '—');
+    }
+    if (achEl) {
+      const list = this.achievements.takeSessionNew();
+      achEl.innerHTML = list.map((a) => `<span>${icon(a.icon, 12)} ${a.title}</span>`).join('');
+    }
+  }
+
+  _startFinale(finishNote) {
+    const mb = this.world.militaryBase;
+    if (!mb?.padPos) {
+      this.endGame('completed', finishNote);
+      return;
+    }
+    this._finaleNote = finishNote;
+    const dur = this._demoMode ? 35 : { easy: 45, normal: 60, hard: 75 }[this.difficultyId] ?? 60;
+    const inward = new THREE.Vector3(-Math.sin(mb.yaw), 0, -Math.cos(mb.yaw));
+    this.finale.start({ padPos: mb.padPos, gatePos: mb.gatePos, inward, duration: dur });
+    // Kapıdaki koruyucu ateş çemberi söner → sürü içeri dalar
+    if (this.fireRings?.rings) {
+      for (let i = this.fireRings.rings.length - 1; i >= 0; i--) {
+        const r = this.fireRings.rings[i];
+        if (r.isMapZone) {
+          this.fireRings._disposeRing(r);
+          this.fireRings.rings.splice(i, 1);
+        }
+      }
+    }
+    this.sound.playAlert?.();
+    this.sound.playHowlerScream?.();
+    this.cameraRig.shake?.(0.3, 0.7);
+    this.requestSlowMo?.(1.1, 0.4, { force: true });
+    this.showToast(`TAHLİYE TEPESİ! Helikopter çağrıldı — ${dur} saniye dayan!`, 'warning');
+    this.decisionLog.push(`Tahliye Tepesi'ne ulaşıldı, helikopter çağrıldı (${dur} sn savunma).`);
   }
 
   // ───────────── Saha Garajı (kontrol noktası önü) ─────────────
@@ -8944,6 +9041,8 @@ class VadiKacisiGame {
     this.particles.spawnBurst(this.vehicle.position, 0xfbbf24, 22);
     this.cameraRig.shake?.(0.18, 0.3);
     this.decisionLog.push(`Saha Garajında araç değiştirildi: ${m.name}.`);
+    this.achievements.unlock('mechanic');
+    this.runStats.garageUses++;
     this.showToast(`${m.name} hazır! ${owned ? '' : '(Bu sefer için ödünç)'}`, 'car');
     this._refreshFieldGarage();
   }
@@ -8968,6 +9067,8 @@ class VadiKacisiGame {
       this.sound.playTradeBuy();
       this.particles.spawnBurst(this.vehicle.position, 0xfbbf24, 18);
       this.decisionLog.push(`Saha Garajında ${u.name} takıldı.`);
+      this.achievements.unlock('mechanic');
+      this.runStats.garageUses++;
       this.showToast(`${u.name} takıldı!`, u.icon);
     }
     this.vehicle.setDriverVisible(true);
@@ -9090,6 +9191,7 @@ class VadiKacisiGame {
     const dt = Math.min(0.05, rawDt);
     this.adaptiveQuality.sample(rawDt, this.state === 'playing');
     this.tutorial?.setVisible(this.state === 'playing');
+    if (this.finale.active) this.finale.setHudVisible(this.state === 'playing');
     if (this.state === 'intro' && this.introCinematic) {
       this._pauseRendered = false;
       this.introCinematic.update(dt);

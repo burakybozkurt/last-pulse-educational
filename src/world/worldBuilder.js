@@ -1320,6 +1320,10 @@ export function buildWorld(scene, options = {}) {
     enterZ: goalZ - 3,
     halfW: 16.5,
     minZ: goalZ - 31,
+    yaw: baseYaw,
+    // İniş pisti (yerel 0,-14) ve kapı (yerel 0,+10) dünya konumları
+    padPos: new THREE.Vector3(goalX - 14 * bSin, goalY + 0.08, goalZ - 14 * bCos),
+    gatePos: new THREE.Vector3(goalX + 10 * bSin, goalY, goalZ + 10 * bCos),
   };
 
   return {
