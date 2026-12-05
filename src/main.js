@@ -54,6 +54,8 @@ import { FpMouseLook } from './systems/fpMouseLook.js';
 import { OcclusionClearer } from './systems/occlusionClear.js';
 import { AdaptiveQuality } from './systems/adaptiveQuality.js';
 import { PostFX } from './systems/postFX.js';
+import { WeatherSystem } from './systems/weather.js';
+import { AmbientAudio } from './systems/ambientAudio.js';
 import { MinimapRadar } from './systems/minimap.js';
 import { TimeOfDaySystem, TIME_PRESETS, pickLevelTimeOfDay } from './systems/timeOfDay.js';
 import { IntroCinematic } from './systems/introCinematic.js';
@@ -105,6 +107,7 @@ class VadiKacisiGame {
   constructor() {
     this.container = document.getElementById('canvas-root');
     this.sound = new SoundFX();
+    this.ambient = new AmbientAudio(this.sound);
 
     // Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -3368,6 +3371,8 @@ class VadiKacisiGame {
     this.luckyHelpers?.dispose?.();
     this.bottles?.dispose?.();
     this.fireRings?.dispose?.();
+    this.weather?.dispose?.();
+    this.weather = null;
     if (this.bridge) this.bridge.dispose();
     disposeWorld(this.scene, this.world);
     while (this.scene.children.length > 0) {
@@ -3396,6 +3401,14 @@ class VadiKacisiGame {
 
     this.world = buildWorld(this.scene, buildOpts);
     this.postFX?.setGrade(levelConfig?.id || 'level_1', true);
+    this.weather = new WeatherSystem(this.scene, {
+      quality: this.graphicsQuality,
+      onLightning: ({ distance, intensity }) => {
+        this.ambient.thunder(intensity, 0.25 + distance / 340);
+      },
+    });
+    this._stormAnnounced = false;
+    this._applyWeatherSchedule(0, true);
     this.bridge = new RiverAndBridge(this.scene, this.world.colliders);
     this.particles = new ParticleSystem(this.scene);
     this.tireTracks = new TireTrackManager(this.scene);
@@ -6861,21 +6874,36 @@ class VadiKacisiGame {
     if (this.activeLevelConfig?.fogTint) {
       targetFog.lerp(this._tmpTintColor.set(this.activeLevelConfig.fogTint), (1 - tod.darkness * 0.65) * 0.34);
     }
+    // Hava durumu: yağmur/fırtına gökyüzünü ve sisi karartır, şimşek anlık aydınlatır
+    const wet = this.weather?.intensity || 0;
+    const storm = this.weather?.storm || 0;
+    const flash = this.weather?.flash || 0;
+    if (wet > 0.01 || storm > 0.01) {
+      const dark = 1 - tod.darkness * 0.7;
+      targetSky.lerp(this._tmpTintColor.set(0x3c4752), (storm * 0.62 + wet * 0.18) * dark);
+      targetFog.lerp(this._tmpTintColor.set(0x56626c), (storm * 0.55 + wet * 0.2) * dark);
+    }
     const rate = Math.min(1, dt * 3.0);
     this.skyColor.lerp(targetSky, rate);
     this.fogColor.lerp(targetFog, rate);
     this.scene.background.copy(this.skyColor);
     this.scene.fog.color.copy(this.fogColor);
-    this.scene.fog.near = tod.fogNear;
-    this.scene.fog.far = tod.fogFar;
+    if (flash > 0.01) {
+      this.scene.background.lerp(this._tmpTintColor.set(0xdfe8ff), flash * 0.55);
+      this.scene.fog.color.lerp(this._tmpTintColor.set(0xc8d4ee), flash * 0.4);
+    }
+    this.scene.fog.near = tod.fogNear * (1 - wet * 0.45);
+    this.scene.fog.far = tod.fogFar * (1 - wet * 0.32 - storm * 0.16);
     this.hemiLight.color.copy(tod.hemiSky);
     this.hemiLight.groundColor.copy(tod.hemiGround);
-    this.hemiLight.intensity = tod.hemiIntensity;
+    this.hemiLight.intensity = tod.hemiIntensity * (1 - storm * 0.3) + flash * 2.4;
     this.sunLight.color.copy(tod.sunColor);
-    this.sunLight.intensity = tod.sunIntensity;
+    this.sunLight.intensity = tod.sunIntensity * (1 - storm * 0.62 - wet * 0.15);
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.08, 1.2, tod.darkness * 0.85);
-    this.vehicle.setEnvironmentTime(tod.darkness, tod.solarEfficiency, this.inVehicle && !this.doorAnim);
-    this.player.setEnvironmentTime(tod.darkness);
+    const effDark = Math.min(1, tod.darkness + storm * 0.45);
+    this.vehicle.setEnvironmentTime(effDark, tod.solarEfficiency * (1 - storm * 0.7), this.inVehicle && !this.doorAnim);
+    this.player.setEnvironmentTime(effDark);
+    this.effectiveDarkness = effDark;
     return zone;
   }
 
@@ -7410,6 +7438,12 @@ class VadiKacisiGame {
       this.runTime += dt;
       this._carSiegeBudget = Math.min(14, (this._carSiegeBudget ?? 14) + 8 * dt);
       if (this._ejectGraceTimer > 0) this._ejectGraceTimer = Math.max(0, this._ejectGraceTimer - dt);
+      {
+        const gz = this.activeLevelConfig?.goalZ ?? WORLD.GOAL_Z;
+        const prog = THREE.MathUtils.clamp((WORLD.START_Z - focusPos.z) / (WORLD.START_Z - gz), 0, 1);
+        this._applyWeatherSchedule(prog, false);
+      }
+      this.weather?.update(dt, focusPos, this.camera);
       const zone = this._updateZoneAtmosphere(dt, focusPos.z);
 
       if (this.doorAnim) {
@@ -8507,6 +8541,33 @@ class VadiKacisiGame {
     this.postFX.render(this.scene, this.camera);
   }
 
+  // Bölüme ve ilerlemeye göre hava: B1 açık başlar, köprüden sonra fırtına yaklaşır; B2 yağmurlu;
+  // B3 ve hızlı demo baştan fırtına.
+  _applyWeatherSchedule(progress, immediate) {
+    if (!this.weather) return;
+    const s01 = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
+    let rain = 0;
+    let storm = 0;
+    const id = this._demoMode ? 'demo' : this.activeLevelConfig?.id || 'level_1';
+    if (id === 'demo' || id === 'level_3') {
+      rain = 1;
+      storm = 1;
+    } else if (id === 'level_2') {
+      rain = 0.55 + 0.45 * s01(0.2, 0.45, progress);
+      storm = s01(0.25, 0.55, progress);
+    } else {
+      rain = 0.9 * s01(0.3, 0.42, progress);
+      storm = s01(0.4, 0.58, progress);
+    }
+    if (immediate) this.weather.setImmediate({ intensity: rain, storm });
+    else this.weather.setTargets({ intensity: rain, storm });
+    if (!immediate && !this._stormAnnounced && storm > 0.05 && this.state === 'playing') {
+      this._stormAnnounced = true;
+      this.showToast('Fırtına yaklaşıyor! Görüş azalacak — farlar otomatik açıldı.', 'warning');
+      this.weather.strike(this.vehicle.position, this.camera);
+    }
+  }
+
   // Görüntü efektlerinin canlı girdileri: nabız vuruşu, düşük can, ağır çekim, gece karanlığı
   _updatePostFX(dt) {
     const playing = this.state === 'playing';
@@ -8523,11 +8584,25 @@ class VadiKacisiGame {
     const env = Math.exp(-this._beatPhase * 7) + 0.6 * Math.exp(-Math.max(0, this._beatPhase - 0.18) * 9) * (this._beatPhase > 0.18 ? 1 : 0);
     const tension = playing ? this.tension || 0 : 0;
     const beat = Math.min(1, env * THREE.MathUtils.smoothstep(tension, 0.45, 0.95));
+    const wrapped = this._beatPhase < (this._prevBeatPhase ?? 0);
+    this._prevBeatPhase = this._beatPhase;
+    const lowHp = playing ? this.lowHealth || 0 : 0;
+    if (playing && wrapped && (tension > 0.62 || lowHp > 0.3)) {
+      this.ambient.heartbeat(Math.max(lowHp, (tension - 0.5) * 2));
+    }
+    if (this.weather && (playing || st === 'paused')) this.postFX.flash(this.weather.flash);
+    const hordeGap = playing ? Math.max(0, this.hordeZ - (this.inVehicle ? this.vehicle.position.z : this.player.position.z)) : 999;
+    this.ambient.update({
+      rain: this.weather && playing ? this.weather.intensity : 0,
+      horde: playing ? 1 - THREE.MathUtils.smoothstep(hordeGap, 14, 110) : 0,
+      tension,
+      active: playing,
+    });
     this.postFX.update(dt, {
       lowHealth: playing ? this.lowHealth || 0 : 0,
       beat,
       slowMo: playing ? this._slowMoAmount || 0 : 0,
-      darkness: this.timeOfDay?.state?.darkness || 0,
+      darkness: playing ? this.effectiveDarkness ?? this.timeOfDay?.state?.darkness ?? 0 : this.timeOfDay?.state?.darkness || 0,
     });
     this.beatEnvelope = beat;
   }

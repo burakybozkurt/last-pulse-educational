@@ -26,7 +26,7 @@ const GradeShader = {
     uGain: { value: new THREE.Vector3(1, 1, 1) },
     uVignette: { value: 0.4 },
     uGrain: { value: 0.035 },
-    uChroma: { value: 0.0035 },
+    uChroma: { value: 0.0016 },
     uDamage: { value: 0 },
     uLowHealth: { value: 0 },
     uBeat: { value: 0 },
